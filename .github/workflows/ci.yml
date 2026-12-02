@@ -34,18 +34,20 @@ jobs:
       - run: uv run ruff format --check .
       # Unit, contract (recorded payloads) and end-to-end (every task, dbt included) tests.
       - run: uv run pytest
-      # The Worker config and assets must pass Wrangler's own checks before any deploy.
+      # The Worker config and assets must pass Wrangler's own checks before any deploy: the
+      # manual `deploy` (routes included) and the hourly `versions upload` (ADR-0021).
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "22"
       - run: npm ci --prefix site --ignore-scripts --no-audit --no-fund
-      - name: wrangler deploy --dry-run
+      - name: wrangler deploy and versions upload --dry-run
         working-directory: site
         env:
           WRANGLER_SEND_METRICS: "false"
         run: |
           cp -R src dist
           npx --no-install wrangler deploy --dry-run --config wrangler.jsonc
+          npx --no-install wrangler versions upload --dry-run --config wrangler.jsonc
       # ge-clock: unit tests and Wrangler's checks of its config (ADR-0017).
       - run: node --test clock/test/index.test.mjs
       - name: wrangler deploy --dry-run (ge-clock)
