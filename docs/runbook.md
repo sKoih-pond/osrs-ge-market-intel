@@ -112,7 +112,8 @@ On a laptop instead: the same commands from the repository root, `history pull` 
 
 ## Deploying and rolling back the page
 
-- **First deploy:** set `GE_DEPLOY_ENABLED` to `true`. The next `hourly` run deploys with Wrangler (`site/wrangler.jsonc`: assets only, four routes on `kohstack.tech/ge` and `www.kohstack.tech/ge`, `404-page` mode, `workers_dev: false`).
+- **Hourly deploys** (ADR-0021): `publish` runs `wrangler versions upload`, then `wrangler versions deploy <that version id>@100`. Neither writes routes, so `CLOUDFLARE_API_TOKEN` needs no zone permission (no Workers Routes: Edit). The log shows `Worker Version ID:` and `Deployed ge-dashboard version <id> at 100%`.
+- **First deploy, a re-created Worker, a route change, or after editing the Worker in the dashboard:** from a machine with a credential that can edit routes on `kohstack.tech` (the hourly token cannot), run `npx --prefix site wrangler deploy --config site/wrangler.jsonc`. It applies everything in `site/wrangler.jsonc` (assets only, four routes on `kohstack.tech/ge` and `www.kohstack.tech/ge`, `404-page` mode, `workers_dev` and preview URLs off). `versions upload` refuses a Worker that does not exist yet. Then set `GE_DEPLOY_ENABLED` to `true`; the next `hourly` run deploys a new version.
 - **Stop deploying** without stopping ingestion: set `GE_DEPLOY_ENABLED` to anything else. Publishes are then recorded as `built`, not `success`, so the freshness figure stays honest.
 - **Roll back:** from a machine with the deploy token, `npx --prefix site wrangler deployments list --config site/wrangler.jsonc`, then `npx --prefix site wrangler rollback <version-id> --config site/wrangler.jsonc` (about 6 seconds, measured in S2). The next hourly deploy rolls forward again, so set `GE_DEPLOY_ENABLED` off first if the problem is in the code.
 
