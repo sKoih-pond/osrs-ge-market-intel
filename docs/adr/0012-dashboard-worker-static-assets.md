@@ -10,7 +10,7 @@
 
 > **Implemented in M1 (ADR-0016, 2026-10-20):** `site/wrangler.jsonc` is the S2 production config; the M1 page is plain HTML, CSS and JavaScript (Vite arrives in M6). Deploys run only when the repository variable `GE_DEPLOY_ENABLED` is `true`, and a publish counts as `success` only once deployed. Preview links remain an open decision: since 20 October the account has the `kohstack.workers.dev` subdomain (created for ge-clock's Cron Triggers, ADR-0017), but `ge-dashboard` keeps `workers_dev` and preview URLs off.
 
-> **Amended by ADR-0021 (proposed 2026-12-02):** the hourly deploy is `wrangler versions upload` then `versions deploy`, which never writes routes, so the deploy token needs no zone permission. Routes change only through a manual `wrangler deploy` with a route-capable credential.
+> **Amended by ADR-0021 (accepted 2026-12-02, PR #28):** the hourly deploy is `wrangler versions upload` then `versions deploy`, which never writes routes, so the deploy token needs no zone permission. Routes change only through a manual `wrangler deploy` with a route-capable credential.
 
 ## Context
 

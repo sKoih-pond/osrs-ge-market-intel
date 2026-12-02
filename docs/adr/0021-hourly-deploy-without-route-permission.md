@@ -1,8 +1,8 @@
 # ADR-0021: The hourly job deploys a Worker version and never touches routes
 
-- **Status:** Proposed
+- **Status:** Accepted on 2 December 2026, when PR #28 merged
 - **Date:** 2026-12-02
-- **Decided by:** Proposed by the agent; Sylvester accepts it by merging the pull request. Amends ADR-0012 and ADR-0014 (the deploy token's scope); each carries a note.
+- **Decided by:** Proposed by the agent from the 2026-12-02 security review; Sylvester authorised the review's fixes that day ("everything that you can do without my intervention"), and the agent merged PR #28 under that go. Amends ADR-0012 and ADR-0014 (the deploy token's scope); each carries a note.
 
 ## Context
 

@@ -26,7 +26,7 @@ Status values: **Accepted**, **Accepted, pending spike** (holds unless the named
 | [0018](0018-history-tables-and-bounded-gap-fill.md) | History has its own tables and writer; the live gap-fill looks back 7 days at most | Accepted 21 October 2026 (PR #10); amended by 0020 (runs on a GitHub runner) |
 | [0019](0019-live-table-retention.md) | Live tables keep ideas for ever and the rest for 30 days; closed months in zstd; fewer checkpoints | Accepted 24 October 2026 (all four rules on); C2's destination set by 0020 |
 | [0020](0020-history-job-on-a-github-runner.md) | The history job runs on a GitHub runner started on request; its raw responses live in R2 | Accepted 21 October 2026 (PR #10) |
-| [0021](0021-hourly-deploy-without-route-permission.md) | The hourly job deploys a Worker version and never touches routes | Proposed |
+| [0021](0021-hourly-deploy-without-route-permission.md) | The hourly job deploys a Worker version and never touches routes | Accepted 2 December 2026 (PR #28) |
 
 Source of the decisions: `docs/decisions/2026-10-20_kickoff_decisions.md`. Evidence: `docs/research/2026-10-20_discovery_report.md`.
 
