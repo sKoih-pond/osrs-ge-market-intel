@@ -6,7 +6,7 @@
 
 > **Done in M1 (2026-10-20):** `uv.lock` introduced; Wrangler pinned through `site/package-lock.json`; every action pinned to a commit SHA, secrets passed only to the step that needs them; CI adds a Wrangler dry run. The recorded test fixtures in `tests/fixtures/wiki/` are CC BY-NC-SA 3.0 with their own notice.
 
-> **Amended by ADR-0021 (proposed 2026-12-02):** the Cloudflare deploy token needs Workers Scripts only; no workflow writes routes, so it drops Workers Routes on the kohstack.tech zone.
+> **Amended by ADR-0021 (proposed 2026-12-02):** the Cloudflare deploy token needs no zone permission: no workflow writes routes, so it drops Workers Routes on the kohstack.tech zone.
 
 ## Context
 
