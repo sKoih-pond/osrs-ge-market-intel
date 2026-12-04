@@ -267,9 +267,10 @@ def main(argv: list[str] | None = None) -> int:
         verdict = guard(ctx)
         if verdict:
             return verdict
-    end = args.end or tasks.newest_closed_hour(datetime.now(UTC))
+    newest = tasks.newest_closed_hour(datetime.now(UTC))  # fixed for the whole run
+    end = args.end or newest
     only = set(args.only.split(",")) if args.only else None
-    return tasks.hourly(ctx, end, force=args.force, only=only)
+    return tasks.hourly(ctx, end, force=args.force, only=only, newest=newest)
 
 
 if __name__ == "__main__":
