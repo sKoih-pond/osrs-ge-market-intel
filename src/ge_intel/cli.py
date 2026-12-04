@@ -6,9 +6,11 @@
     ge-intel gaps [--start <UTC>] [--end <UTC>]
     ge-intel tasks
     ge-intel history plan|download|build|check-1h|fill|upload|pull|push [--dry-run] [--limit N]
+    ge-intel history parity [--against DIR] [--r2] [--r2-files]
 
-Exit codes: 0 committed success; 1 a task failed; 2 R2 usage unreadable; 3 halted by the
-cost guard; 4 a history step's inputs are not ready. Logs are JSON lines on stdout.
+Exit codes: 0 committed success; 1 a task failed, or two builds are not equivalent; 2 R2 usage
+unreadable; 3 halted by the cost guard; 4 a history step's inputs are not ready. Logs are JSON
+lines on stdout.
 """
 
 from __future__ import annotations
@@ -21,14 +23,34 @@ import traceback
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ge_intel import cost_guard, history, ingest, kaggle, ops, tasks
+from ge_intel import cost_guard, history, history_tasks, ingest, kaggle, ops, parity, tasks
 from ge_intel.cost_guard import RunBudget
 from ge_intel.ingest import Context
 from ge_intel.lake import Lake
 from ge_intel.timegrid import iso, parse_utc
 from ge_intel.wiki import WikiClient
 
-HISTORY_STEPS = ("plan", "download", "build", "check-1h", "fill", "upload", "pull", "push")
+HISTORY_STEPS = (
+    "plan",
+    "download",
+    "build",
+    "check-1h",
+    "fill",
+    "upload",
+    "pull",
+    "push",
+    "parity",
+)
+
+
+def exit_hard(code: int) -> None:
+    """End the process now, without finalizers. deltalake 1.6.6's bridge into pyarrow datasets
+    can block interpreter shutdown after a read is done (5 of 6 processes hung on a laptop; 3 of
+    207 aborted with SIGABRT on a runner). Under Airflow (GE_EXIT_HARD=1, orchestration/ci) a
+    process whose record is committed and output flushed ends here instead."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 def context(budget: RunBudget | None = None) -> Context:
@@ -81,7 +103,14 @@ def guard(ctx: Context) -> int:
     return 0 if allowed else 3
 
 
-def run_history(step: str, dry_run: bool, limit: int | None) -> int:
+def run_history(
+    step: str,
+    dry_run: bool,
+    limit: int | None,
+    against: Path | None = None,
+    r2: bool = False,
+    r2_files: bool = False,
+) -> int:
     """The M2 history job (ADR-0018), run only on request: downloads, Wiki requests and the
     upload are Sylvester's to start, or an agent's he has asked (docs/kickoff/delegation_plan.md,
     ADR-0020). It runs on a throwaway GitHub runner (`history` workflow) or the laptop; `pull`
@@ -103,6 +132,15 @@ def run_history(step: str, dry_run: bool, limit: int | None) -> int:
             report = history.fill(h, dry_run=dry_run, limit=limit)
         elif step == "pull":
             report = history.pull_raw(h, Lake.from_env(RunBudget()))
+        elif step == "parity":  # reads only: this build, another engine's, R2's if asked
+            report = parity.run(
+                h,
+                against or h.root / "spark",
+                r2=Lake.from_env(RunBudget()) if r2 or r2_files else None,
+                r2_files=r2_files,
+            )
+            tasks.log("history", step=step, report=report)
+            return 0 if parity.agrees(report) else 1
         else:  # push or upload: writes to the lake, behind the cost guard on R2
             target = Lake.from_env(RunBudget())
             stored_bytes = None
@@ -133,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ge-intel")
     sub = ap.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="run one task for a half-open UTC interval")
-    run.add_argument("task", choices=sorted(tasks.REGISTRY))
+    run.add_argument("task", choices=sorted(tasks.REGISTRY | history_tasks.REGISTRY))
     run.add_argument("--start", required=True, type=parse_utc)
     run.add_argument("--end", required=True, type=parse_utc)
     run.add_argument("--force", action="store_true", help="re-run even if recorded complete")
@@ -155,17 +193,22 @@ def main(argv: list[str] | None = None) -> int:
     hist.add_argument("step", choices=HISTORY_STEPS)
     hist.add_argument("--dry-run", action="store_true", help="report only; send and write nothing")
     hist.add_argument("--limit", type=int, help="fill: at most this many buckets")
+    hist.add_argument("--against", type=Path, help="parity: the other build (default <dir>/spark)")
+    hist.add_argument("--r2", action="store_true", help="parity: also R2's counts (read only)")
+    hist.add_argument("--r2-files", action="store_true", help="parity: also R2's own files")
     args = ap.parse_args(argv)
 
     if args.cmd == "history":
-        return run_history(args.step, args.dry_run, args.limit)
+        return run_history(
+            args.step, args.dry_run, args.limit, args.against, args.r2, args.r2_files
+        )
 
     if args.cmd == "tasks":
         print(
             json.dumps(
                 {
                     n: {"upstream": t.upstream, "cadence": t.cadence, "writes": t.writes}
-                    for n, t in tasks.REGISTRY.items()
+                    for n, t in (tasks.REGISTRY | history_tasks.REGISTRY).items()
                 },
                 indent=2,
             )
@@ -174,7 +217,10 @@ def main(argv: list[str] | None = None) -> int:
 
     ctx = context()
     if args.cmd == "guard":
-        return guard(ctx)
+        code = guard(ctx)
+        if os.environ.get("GE_EXIT_HARD") == "1":  # it read the run records through deltalake
+            exit_hard(code)
+        return code
     if args.cmd == "gaps":
         end = args.end or tasks.newest_closed_hour(datetime.now(UTC))
         start = args.start or tasks.interval_for(ctx, tasks.REGISTRY["ingest_5m"], end)[0]
@@ -191,15 +237,27 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if args.cmd == "run":
+        registry = tasks.REGISTRY
+        if args.task in history_tasks.REGISTRY:
+            # History tasks keep their run records on local disk, never in the live lake.
+            if ctx.lake.root.startswith("s3://"):
+                print("history tasks need GE_LAKE_ROOT set to a local directory", file=sys.stderr)
+                return 2
+            registry = history_tasks.REGISTRY
         rows: list[dict] = []
+        code = 0
         try:
-            tasks.run_task(ctx, args.task, args.start, args.end, force=args.force, rows=rows)
+            tasks.run_task(
+                ctx, args.task, args.start, args.end, force=args.force, rows=rows, registry=registry
+            )
         except Exception:
             traceback.print_exc()
-            return 1
+            code = 1
         finally:
             ops.flush(ctx.lake, rows)
-        return 0
+        if registry is history_tasks.REGISTRY and os.environ.get("GE_EXIT_HARD") == "1":
+            exit_hard(code)  # the run record is committed
+        return code
     # hourly
     if args.skip_guard:
         if ctx.lake.root.startswith("s3://"):
