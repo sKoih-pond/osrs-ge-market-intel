@@ -97,6 +97,7 @@ nav a { display: inline-block; padding: 0.625rem 0; }
 .facts { display: grid; grid-template-columns: fit-content(50%) 1fr; gap: 0.25rem 0.75rem; margin: 0; }
 .facts dt { color: var(--text-muted); }
 .facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.amount { display: inline-block; max-width: 100%; } /* a number wraps only when it alone is wider than the line (app.js) */
 
 /* Enlarged text on a phone (from about 120% at 320 px, 130% at 375 px). A label beside
    its value needs about 14rem: the widest label (6rem), the gap, and a price with its

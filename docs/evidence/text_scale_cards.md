@@ -61,11 +61,12 @@ To test values the measured hour did not have, the local snapshot was edited:
 
 No card or page content passed an edge at any step at either width.
 
-**One residual, at 320 px only.** A Net of 1,000,000 GP or more wraps inside the number from 190% text, and an eight-digit Net from 180%. For example, `12,345,67` / `8 GP`. Nothing is clipped. At 375 px, every stress Net stays whole up to 200%. In the measured hour the largest Net is 592,626 GP, which stays whole at 320 px and 200%.
+**The residual, closed on 4 December 2026.** Before, at 320 px only, a Net of 1,000,000 GP or more wrapped inside the number from 190% text (eight digits from 180%), for example `12,345,67` / `8 GP`. Every amount on a card is now one unit (`app.js`, `amount()`; `.amount` in `style.css`): an inline block with a line-break opportunity after each thousands separator. It moves to the next line whole, and wraps, after a comma, only when it alone is wider than the line. Measured on the snapshot of 4 December 2026 01:00 UTC (Net up to 1,759,992 GP) at 100%, 150%, 180% and 200% text:
+- 320 px: no number breaks inside a group, no card content past its edge, document width 320 px. One amount wraps, at 200% only: the 1,759,992 GP Net, as `1,759,` / `992 GP`, because it is wider than the line on its own.
+- 375 px: no amount wraps at all.
+- 1,024 px at 100%: no amount wraps (599 amounts), no console errors.
 
-There are two ways to close the residual:
-- **A smaller Net figure in very narrow cards.** One rule, `@container (width < 7.5rem) { .net { font-size: 1.125rem } }`, keeps seven-digit amounts whole. The cost: the Net figure would be the one text that doesn't reach 200%. It would shrink from 37 px to 32 px between 170% and 180% text, and sit at 36 px rather than 44 px at 200%. It was tried and left out for that reason.
-- **Break opportunities after the thousands separators.** Add them in `app.js` (for example `<wbr>`), so a long number wraps only at a comma. That is a script change on the page the hourly run deploys, so it is left as a possible follow-up.
+A first try, line-break opportunities without the inline block, split numbers that would have fitted whole on the next line (`Net 315,` / `090 GP` on every card at 200%), so the block is needed.
 
 ### Other checks
 
@@ -80,7 +81,7 @@ At 320 px and 200%, some values on the status page reach past the content edge i
 
 ## Screenshots
 
-At 200% text, light unless marked. The same card (rank 2) is shown before and after.
+At 200% text, light unless marked. They show prices from the published snapshot for the hour ending 11 November 2026 18:00 UTC: OSRS Wiki real-time prices (Jagex data), licensed CC BY-NC-SA 3.0, like the published data files (README, Licence; ADR-0013). They were taken before the 4 December change above. The same card (rank 2) is shown before and after.
 
 | 375 px before | 375 px after | 375 px after, dark |
 |---|---|---|
