@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from ge_intel import ingest, maintain, ops, publish, wiki
-from ge_intel.build import build_snapshot
+from ge_intel.build import build_snapshot, refuse_old_rebuild
 from ge_intel.ingest import Context
 from ge_intel.timegrid import DAY, HOUR, floor, iso
 
@@ -44,6 +44,9 @@ class Task:
     cadence: str  # gap-fill | hourly | daily | weekly
     writes: tuple[str, ...]
     skip_if_complete: bool = True
+    # Runs before a forced run of an interval that ends before the newest closed hour, and
+    # raises to refuse it. Never runs for an unforced task or for the newest closed hour.
+    refuse_old: Callable[[Context, datetime, datetime], None] | None = None
 
 
 REGISTRY: dict[str, Task] = {
@@ -65,6 +68,7 @@ REGISTRY: dict[str, Task] = {
             ("ingest_mapping", "ingest_5m", "ingest_latest"),
             "hourly",
             ("gold/market_snapshot",),
+            refuse_old=refuse_old_rebuild,  # ADR-0019 amendment of 12 November 2026
         ),
         Task("publish", publish.publish, ("build_snapshot",), "hourly", ()),
         Task("check_duplicates", maintain.check_duplicates, ("ingest_5m",), "daily", ()),
@@ -94,7 +98,10 @@ def run_task(
     force: bool,
     rows: list,
     registry: dict[str, Task] = REGISTRY,
+    newest: datetime | None = None,
 ) -> dict:
+    """`newest`: the run's newest closed hour, fixed when the run started (`hourly`); a forced
+    task of an hour before it is checked by `task.refuse_old`. Without it, the clock now."""
     task = registry[name]
     if end <= start:
         raise ValueError(f"empty interval {iso(start)} to {iso(end)}")
@@ -110,6 +117,8 @@ def run_task(
     log("task_started", task=name, start=iso(start), end=iso(end))
     status, detail = "success", {}
     try:
+        if force and task.refuse_old and end < (newest or newest_closed_hour(ctx.now())):
+            task.refuse_old(ctx, start, end)
         detail = task.fn(ctx, start, end) or {}
         status = detail.pop("status", "success")
         return {"status": status, **detail}
@@ -172,9 +181,16 @@ def hourly(
     force: bool = False,
     only: set[str] | None = None,
     budget: timedelta = RUN_BUDGET,
+    newest: datetime | None = None,
 ) -> int:
     """Run every task in registry order for the hour ending at `end_hour`, starting none after
-    `budget` (tasks left over are deferred to the next run). Exit code."""
+    `budget` (tasks left over are deferred to the next run). Exit code.
+
+    `newest` is the run's newest closed hour, fixed once (the CLI passes the one it chose
+    `end_hour` from): a forced task is checked as old against it, not against a clock that can
+    pass the next hour while the forced ingest tasks work."""
+    if force and newest is None:
+        newest = newest_closed_hour(ctx.now())
     rows: list[dict] = []
     started = datetime.now(UTC)
     ctx.deadline = started + budget
@@ -188,7 +204,7 @@ def hourly(
                 continue
             start, end = interval_for(ctx, task, end_hour)
             try:
-                run_task(ctx, name, start, end, force=force, rows=rows)
+                run_task(ctx, name, start, end, force=force, rows=rows, newest=newest)
             except Exception:
                 traceback.print_exc()
                 outcome, failed_task = "failed", name

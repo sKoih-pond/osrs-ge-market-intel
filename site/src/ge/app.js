@@ -117,11 +117,11 @@ async function screener() {
       `Prices from the hour ending ${utc(snapshot.data_as_of)}. Published ${utc(snapshot.generated_at)}.`;
     const c = snapshot.counts;
     document.getElementById("summary").textContent =
-      `${gp.format(c.ideas)} items clear the tax with grade A or B data; the top ${c.ideas_published} are listed. ` +
+      `${gp.format(c.ideas)} items clear the tax with grade A or B data and can be re-sold as bought; the top ${c.ideas_published} are listed. ` +
       `${gp.format(c.withheld_grade_c_with_margin)} more show a margin but are withheld because their data is grade C.`;
     const list = document.getElementById("ideas");
     list.replaceChildren(...snapshot.ideas.map(card));
-    if (!snapshot.ideas.length) list.replaceChildren(el("li", { text: "No item clears the tax with sound data this hour. Check back after the next update." }));
+    if (!snapshot.ideas.length) list.replaceChildren(el("li", { text: "No item that can be re-sold as bought clears the tax with sound data this hour. Check back after the next update." }));
   } catch (err) {
     fail(err);
   }
