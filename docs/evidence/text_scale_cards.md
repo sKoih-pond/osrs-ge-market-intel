@@ -8,7 +8,7 @@ Each card's facts sat in a two-column grid, `fit-content(50%) 1fr`. A value such
 
 ## The change
 
-CSS only. No markup, script or data change.
+CSS at first (11 November); on 4 December a small script change followed for numbers (see "The residual" below). No markup or data change.
 
 - `.idea` is a size container (`container-type: inline-size`), and its text may wrap anywhere as a last resort (`overflow-wrap: anywhere`), so nothing can run past the card.
 - Below 14rem inside the card, each label sits above its value. A label beside its value needs about 14rem: the widest label (6rem), the gap, and a price with its unit (7rem). At 100% text a card is about 15.9rem wide inside, both at 320 px and at its narrowest in the multi-column grid, so the 100% layout does not change.
@@ -41,7 +41,7 @@ Before, with `main` (cards with content past their edge out of 100; worst case; 
 | 190% | 48 cards, 48 px | 100 cards, 103 px, page 360 px |
 | 200% | 66 cards, 69 px, page 379 px | 100 cards, 124 px, page 379 px |
 
-After, at every step from 100% to 200% at both widths, in light and in dark: document width 375 or 320 px exactly, 0 cards with content past their edge, nothing past the screen edge, 0 numbers wrapped.
+After, at every step from 100% to 200% at both widths, in light and in dark: document width 375 or 320 px exactly, 0 cards with content past their edge, nothing past the screen edge, 0 numbers wrapped (on that hour's data, whose largest Net was 592,626 GP; larger amounts are covered below).
 
 At 375 px the labels stay beside their values up to 120% text and move above them from 130%.
 
@@ -65,6 +65,7 @@ No card or page content passed an edge at any step at either width.
 - 320 px: no number breaks inside a group, no card content past its edge, document width 320 px. One amount wraps, at 200% only: the 1,759,992 GP Net, as `1,759,` / `992 GP`, because it is wider than the line on its own.
 - 375 px: no amount wraps at all.
 - 1,024 px at 100%: no amount wraps (599 amounts), no console errors.
+- Live at kohstack.tech/ge/ after the 07:06 UTC run of 4 December, with the site's own headers: 600 amounts, no console errors, and at 320 px with 100% and 200% text no number breaks inside a group, no card content past its edge, document width 320 px.
 
 A first try, line-break opportunities without the inline block, split numbers that would have fitted whole on the next line (`Net 315,` / `090 GP` on every card at 200%), so the block is needed.
 
