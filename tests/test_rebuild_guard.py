@@ -109,6 +109,25 @@ def test_a_forced_run_of_the_newest_hour_rebuilds_it_as_before(lake, monkeypatch
     assert content_hash(ctx.lake.read(SNAPSHOT), KEYS) == before
 
 
+def test_a_forced_run_of_the_newest_hour_is_not_refused_when_the_hour_turns(lake, monkeypatch):
+    """The run fixes its newest closed hour when it starts. If the clock passes the next hour's
+    first minute while the forced ingest tasks work, the hour it set out to rebuild is still
+    not old, so the guard is not called and the hour rebuilds as before."""
+    without_guard(monkeypatch)
+    ctx = make_context(lake)  # 22:30 on 19 October: the fixture hour is the newest closed hour
+    latest = tasks.REGISTRY["ingest_latest"]
+
+    def slow(c, start, end):
+        out = latest.fn(c, start, end)
+        c.now.now = FIXTURE_END + timedelta(hours=1, minutes=1, seconds=10)  # 23:01:10
+        return out
+
+    monkeypatch.setitem(tasks.REGISTRY, "ingest_latest", dataclasses.replace(latest, fn=slow))
+    before = content_hash(ctx.lake.read(SNAPSHOT), KEYS)
+    assert tasks.hourly(ctx, FIXTURE_END, force=True) == 0
+    assert content_hash(ctx.lake.read(SNAPSHOT), KEYS) == before
+
+
 def test_a_rebuild_never_replaces_another_policys_rows(lake):
     ctx = make_context(lake)
     other = ctx.lake.read(SNAPSHOT).slice(0, 3)
