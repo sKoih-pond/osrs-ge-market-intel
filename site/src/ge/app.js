@@ -55,6 +55,20 @@ function fail(err) {
   document.getElementById("asof").textContent = "No data loaded.";
 }
 
+// A grouped amount as one unit (`.amount`, inline-block): it moves to the next line whole,
+// and only when it is wider than the whole line (large text on a narrow phone) does it wrap,
+// after a thousands separator, never inside a group.
+function amount(n, suffix = "") {
+  const num = el("span", { class: "amount" });
+  gp.format(n).split(",").forEach((group, i) => {
+    if (i) num.append(",", document.createElement("wbr"));
+    num.append(group);
+  });
+  const frag = document.createDocumentFragment();
+  frag.append(num, suffix);
+  return frag;
+}
+
 function fact(dl, term, value, defId) {
   const dt = defId ? el("dt", {}, el("a", { href: `#def-${defId}`, text: term })) : el("dt", { text: term });
   dl.append(dt, el("dd", {}, value));
@@ -62,14 +76,14 @@ function fact(dl, term, value, defId) {
 
 function card(idea) {
   const facts = el("dl", { class: "facts" });
-  fact(facts, "Buy at", `${gp.format(idea.buy_price)} GP`, "buy_price");
-  fact(facts, "Sell at", `${gp.format(idea.sell_price)} GP`, "sell_price");
-  fact(facts, "Tax", idea.tax_exempt ? "0 GP (exempt)" : `${gp.format(idea.tax_per_item)} GP`, "tax_per_item");
-  fact(facts, "Net margin", `${gp.format(idea.net_margin)} GP each`, "net_margin");
+  fact(facts, "Buy at", amount(idea.buy_price, " GP"), "buy_price");
+  fact(facts, "Sell at", amount(idea.sell_price, " GP"), "sell_price");
+  fact(facts, "Tax", idea.tax_exempt ? "0 GP (exempt)" : amount(idea.tax_per_item, " GP"), "tax_per_item");
+  fact(facts, "Net margin", amount(idea.net_margin, " GP each"), "net_margin");
   fact(
     facts,
     "Quantity",
-    `${gp.format(idea.feasible_quantity)}, set by ${LIMITED_BY[idea.quantity_limited_by]}`,
+    amount(idea.feasible_quantity, `, set by ${LIMITED_BY[idea.quantity_limited_by]}`),
     "feasible_quantity",
   );
   fact(
@@ -89,7 +103,7 @@ function card(idea) {
     "li",
     { class: "idea" },
     el("h3", {}, `${idea.rank}. ${idea.name}`),
-    el("p", { class: "net" }, el("a", { href: "#def-net_gp", text: "Net" }), ` ${gp.format(idea.net_gp)} GP`),
+    el("p", { class: "net" }, el("a", { href: "#def-net_gp", text: "Net" }), " ", amount(idea.net_gp, " GP")),
     grade,
     facts,
   );
