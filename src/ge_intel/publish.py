@@ -2,9 +2,9 @@
 
 Builds `site/dist/` from `site/src/` plus two data files, `ge/data/v1/snapshot.json` and
 `ge/data/v1/status.json`, validates both against `contracts/v1/*.schema.json`, and, when
-`GE_DEPLOY=1`, deploys the assets-only Worker with Wrangler. Only a deployed publish is
-recorded as `success`, because the freshness objective (AT4) is about what visitors can see;
-a build without a deploy is recorded as `built`.
+`GE_DEPLOY=1`, deploys the assets-only Worker with Wrangler as a new version (ADR-0021). Only a
+deployed publish is recorded as `success`, because the freshness objective (AT4) is about what
+visitors can see; a build without a deploy is recorded as `built`.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -163,17 +164,43 @@ def build_dist(snapshot: dict, status: dict, dist: Path) -> Path:
     return dist
 
 
+def uploaded_version(output: Path) -> str:
+    """The version id from Wrangler's output file (WRANGLER_OUTPUT_FILE_PATH, one JSON per line).
+    An upload Wrangler abandons exits 0 with no id, so that fails here."""
+    lines = output.read_text().splitlines() if output.exists() else []
+    ids = [e.get("version_id") for e in map(json.loads, lines) if e.get("type") == "version-upload"]
+    if len(ids) != 1 or not ids[0]:
+        raise RuntimeError("wrangler versions upload reported no version id; nothing was deployed")
+    return ids[0]
+
+
 def deploy(dist: Path) -> None:
+    """Upload the assets as a new Worker version, then send it all traffic (ADR-0021). Neither
+    command touches routes, so the token needs no zone permission; the routes in wrangler.jsonc
+    apply only through a manual `wrangler deploy`."""
     env = {**os.environ, "WRANGLER_SEND_METRICS": "false"}
     for name in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
         if not env.get(name):
             raise RuntimeError(f"{name} must be set to deploy")
+    wrangler = ["npx", "--no-install", "wrangler", "versions"]
+    config = ["--config", str(SITE / "wrangler.jsonc")]
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "wrangler-output.json"
+        subprocess.run(
+            [*wrangler, "upload", *config],
+            cwd=SITE,
+            env={**env, "WRANGLER_OUTPUT_FILE_PATH": str(output)},
+            check=True,
+            timeout=240,
+        )
+        version_id = uploaded_version(output)
+    # The id, not "latest": a bare `versions deploy --yes` selects nothing and fails.
     subprocess.run(
-        ["npx", "--no-install", "wrangler", "deploy", "--config", str(SITE / "wrangler.jsonc")],
+        [*wrangler, "deploy", f"{version_id}@100", "--yes", *config],
         cwd=SITE,
         env=env,
         check=True,
-        timeout=300,
+        timeout=60,
     )
 
 
