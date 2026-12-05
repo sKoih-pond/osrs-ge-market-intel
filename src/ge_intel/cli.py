@@ -76,7 +76,7 @@ def context(budget: RunBudget | None = None) -> Context:
 
 def previous_run(ctx: Context) -> cost_guard.PreviousRun | None:
     rows = ops.runs(ctx.lake, ctx.cache)
-    row = ops.last_run(rows, "hourly", statuses=("success", "failed"))
+    row = ops.last_run(rows, "hourly", statuses=("success", "failed", "waiting"))
     if row is None:
         return None
     maintenance = any(r["run_id"] == row["run_id"] and r["task"] == "maintain" for r in rows)

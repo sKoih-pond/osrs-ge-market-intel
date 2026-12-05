@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from ge_intel import ingest, maintain, ops, paper, publish, wiki
-from ge_intel.build import build_snapshot, refuse_old_rebuild
+from ge_intel.build import UpstreamIncomplete, build_snapshot, refuse_old_rebuild
 from ge_intel.ingest import Context
 from ge_intel.timegrid import DAY, HOUR, floor, iso
 
@@ -34,6 +34,11 @@ LIVE_GAP_WINDOW = timedelta(days=7)
 # maintenance (26 October 2026) needed about 12 minutes and was killed that way. Work left over
 # continues in the next run; `compact_daily` keeps the slowest step to about a minute.
 RUN_BUDGET = timedelta(minutes=7)
+# The :06 run can find the hour's last 5-minute bucket not published yet (six times since go-live,
+# three on 24 November 2026), and the :26 run then publishes well inside the 45-minute deadline.
+# Within this long of the hour's end, that wait ends the run as `waiting`, exit 0, so it does
+# not alert; later, it is a failure as before.
+FIRST_SLOT_GRACE = timedelta(minutes=20)
 
 
 @dataclass(frozen=True)
@@ -208,6 +213,14 @@ def hourly(
             start, end = interval_for(ctx, task, end_hour)
             try:
                 run_task(ctx, name, start, end, force=force, rows=rows, newest=newest)
+            except UpstreamIncomplete as exc:
+                if ctx.now() - end_hour < FIRST_SLOT_GRACE:
+                    log("upstream_waiting", task=name, reason=str(exc), retry="the :26 run")
+                    outcome, failed_task = "waiting", name
+                else:
+                    traceback.print_exc()
+                    outcome, failed_task = "failed", name
+                break
             except Exception:
                 traceback.print_exc()
                 outcome, failed_task = "failed", name
@@ -237,4 +250,4 @@ def hourly(
             )
             ops.flush(ctx.lake, rows)
         log("run_finished", outcome=outcome, end=iso(end_hour), failed_task=failed_task)
-    return 0 if outcome == "success" else 1
+    return 0 if outcome in ("success", "waiting") else 1

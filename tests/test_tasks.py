@@ -105,3 +105,35 @@ def test_daily_compaction_runs_after_the_checks_and_before_the_weekly_pass():
     task = tasks.REGISTRY["compact_daily"]
     assert task.cadence == "daily" and task.writes == maintain.DAILY_TABLES
     assert set(maintain.DAILY_TABLES) <= set(maintain.TABLES)
+
+
+def _upstream_incomplete(ctx, start, end):
+    from ge_intel.build import UpstreamIncomplete
+
+    raise UpstreamIncomplete("1 buckets of the hour not recorded")
+
+
+def test_a_first_slot_wait_for_the_last_bucket_is_not_a_failure(lake_root, monkeypatch):
+    """Three :06 runs on 24 November 2026 failed this way and the :26 runs published on time."""
+    import dataclasses
+
+    task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=_upstream_incomplete)
+    monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
+    ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=7))  # the :06 run
+    assert tasks.hourly(ctx, FIXTURE_END) == 0
+    rows = ctx.lake.read(ops.TASK_RUNS).to_pylist()
+    hourly = [r for r in rows if r["task"] == "hourly"][-1]
+    assert hourly["status"] == "waiting"
+    assert json.loads(hourly["detail"])["failed_task"] == "build_snapshot"
+    assert not any(r["task"] == "publish" for r in rows)  # left for the :26 run
+    ctx.cache.clear()
+    assert cli.previous_run(ctx) is not None  # the guard still checks this run's operations
+
+
+def test_the_same_wait_in_the_last_slot_is_a_failure(lake_root, monkeypatch):
+    import dataclasses
+
+    task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=_upstream_incomplete)
+    monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
+    ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=27))  # the :26 run
+    assert tasks.hourly(ctx, FIXTURE_END) == 1
