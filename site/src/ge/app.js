@@ -194,5 +194,101 @@ async function statusPage() {
   }
 }
 
-if (document.body.dataset.page === "status") statusPage();
+// AT7: the paper record, from paper.json and one file per day (docs/methodology/paper_record.md).
+function kept(x) {
+  return x === null ? "none promised" : `${x}%`;
+}
+
+const OUTCOME = { win: "won", loss: "lost", flat: "broke even", no_fill: "bought nothing" };
+
+function traceRow(i) {
+  const forced = i.forced_qty
+    ? el("td", {}, amount(i.forced_qty), " at ", amount(i.forced_price ?? 0, " GP"))
+    : el("td", { text: "none" });
+  return el(
+    "tr",
+    {},
+    el("td", { text: String(i.rank) }),
+    el("th", { scope: "row", text: i.name ?? `Item ${i.item_id}` }),
+    el("td", {}, amount(i.buy_price, " GP")),
+    el("td", {}, amount(i.sell_price, " GP")),
+    el("td", {}, amount(i.feasible_quantity)),
+    el("td", {}, amount(i.bought_qty)),
+    el("td", {}, amount(i.sold_qty)),
+    forced,
+    el("td", {}, amount(i.realised_gp, ` GP, ${OUTCOME[i.outcome]}`)),
+    el("td", {}, amount(i.promised_gp, " GP")),
+  );
+}
+
+async function methodologyPage() {
+  try {
+    const [record, status] = await Promise.all([load("paper"), load("status")]);
+    staleness(status);
+    const asof = document.getElementById("asof");
+    if (!record.available || !record.totals) {
+      asof.textContent = record.available
+        ? "No published idea has been scored yet: an idea is scored once its 24 hours are over."
+        : "The record could not be read this hour. It will be back with the next update.";
+      return;
+    }
+    asof.textContent =
+      `Ideas published from the hour ending ${utc(record.first_hour)} to the hour ending ${utc(record.last_hour)}, ` +
+      `scored under policy ${record.policy} (scorer ${record.scorer_version}). Updated ${utc(record.generated_at)}.`;
+    const t = record.totals;
+    const totals = document.getElementById("totals");
+    fact(totals, "Ideas scored", amount(t.ideas));
+    fact(totals, "Bought anything", amount(t.filled, ` (${gp.format(t.no_fill)} bought nothing)`));
+    fact(totals, "Won", amount(t.wins));
+    fact(totals, "Lost", amount(t.losses, t.flat ? ` (${gp.format(t.flat)} broke even)` : ""));
+    fact(totals, "Median result of an idea that bought", amount(t.median_filled_gp ?? 0, " GP"));
+    fact(totals, "Realised in all", amount(t.realised_gp, " GP"));
+    fact(totals, "Promised in all", amount(t.promised_gp, " GP"));
+    fact(totals, "Share of the promise kept", kept(t.share_kept_percent));
+    document.querySelector("#weeks tbody").replaceChildren(
+      ...record.weeks.slice().reverse().map((w) =>
+        el(
+          "tr",
+          {},
+          el("th", { scope: "row", text: utc(w.week_start).replace(/, 00:00 UTC$/, "") }),
+          el("td", {}, amount(w.ideas)),
+          el("td", {}, amount(w.filled)),
+          el("td", {}, amount(w.wins)),
+          el("td", {}, amount(w.losses)),
+          el("td", {}, amount(w.realised_gp, " GP")),
+          el("td", {}, amount(w.promised_gp, " GP")),
+          el("td", { text: kept(w.share_kept_percent) }),
+        ),
+      ),
+    );
+    const daySel = document.getElementById("day");
+    const hourSel = document.getElementById("hour");
+    const body = document.querySelector("#trace tbody");
+    let day = null;
+    const showHour = () => {
+      const ideas = day.ideas.filter((i) => i.snapshot_at === hourSel.value);
+      body.replaceChildren(...ideas.map(traceRow));
+    };
+    const showDay = async () => {
+      hourSel.disabled = true;
+      const resp = await fetch(`${DATA}paper/${daySel.value}.json`, { cache: "no-cache" });
+      if (!resp.ok) throw new Error(`paper/${daySel.value}.json: HTTP ${resp.status}`);
+      day = await resp.json();
+      const hours = [...new Set(day.ideas.map((i) => i.snapshot_at))];
+      hourSel.replaceChildren(...hours.reverse().map((h) => el("option", { value: h, text: utc(h, false) })));
+      hourSel.disabled = false;
+      showHour();
+    };
+    daySel.replaceChildren(...record.days.slice().reverse().map((d) => el("option", { value: d, text: d })));
+    daySel.addEventListener("change", () => showDay().catch(fail));
+    hourSel.addEventListener("change", showHour);
+    if (record.days.length) await showDay();
+  } catch (err) {
+    fail(err);
+  }
+}
+
+const PAGE = document.body.dataset.page;
+if (PAGE === "status") statusPage();
+else if (PAGE === "methodology") methodologyPage();
 else screener();

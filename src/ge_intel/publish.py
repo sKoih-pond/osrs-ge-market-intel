@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
 CONTRACTS = ROOT / "contracts" / "v1"
 CONTRACT_VERSION = "1.1.0"  # 1.1.0 (5 December 2026): the Execution grade, optional
+PAPER_CONTRACT_VERSION = "1.0.0"  # paper.json and paper/<day>.json, from 5 December 2026
 MAX_IDEAS = 100
 STALE_AFTER_MINUTES = 120  # AT3: every page warns once data is more than 2 hours old
 ATTRIBUTION = (
@@ -188,15 +189,45 @@ def status_document(ctx: Context, end: datetime, generated_at: datetime) -> dict
     }
 
 
-def build_dist(snapshot: dict, status: dict, dist: Path) -> Path:
+def paper_document(doc: dict, generated_at: datetime) -> dict:
+    """The paper record's contract envelope (`contracts/v1/paper*.schema.json`)."""
+    return {
+        "contract": "ge-intel/v1/paper",
+        "contract_version": PAPER_CONTRACT_VERSION,
+        "generated_at": iso(generated_at),
+        **doc,
+        "attribution": ATTRIBUTION,
+        "licence": LICENCE,
+    }
+
+
+def build_dist(
+    snapshot: dict,
+    status: dict,
+    dist: Path,
+    record: dict | None = None,
+    days: dict[str, dict] | None = None,
+) -> Path:
     if dist.exists():
         shutil.rmtree(dist)
     shutil.copytree(SITE / "src", dist)
     data = dist / "ge" / "data" / "v1"
     (data / "schema").mkdir(parents=True)
-    for name, doc in (("snapshot", snapshot), ("status", status)):
+    docs = [("snapshot", snapshot), ("status", status)]
+    if record is not None:
+        docs.append(("paper", record))
+        for name in ("paper", "paper_day"):
+            shutil.copy(CONTRACTS / f"{name}.schema.json", data / "schema" / f"{name}.schema.json")
+    for name, doc in docs:
         (data / f"{name}.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")
-        shutil.copy(CONTRACTS / f"{name}.schema.json", data / "schema" / f"{name}.schema.json")
+        if name in ("snapshot", "status"):
+            shutil.copy(CONTRACTS / f"{name}.schema.json", data / "schema" / f"{name}.schema.json")
+    if days:
+        (data / "paper").mkdir()
+        for day, doc in days.items():
+            (data / "paper" / f"{day}.json").write_text(
+                json.dumps(doc, separators=(",", ":")) + "\n"
+            )
     return dist
 
 
@@ -252,10 +283,22 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
         print(json.dumps({"event": "execution_grade_unavailable", "error": repr(exc)}), flush=True)
         execution = None
     snapshot = snapshot_document(rows, end, generated_at, execution)
+    try:
+        record, days = paper.record_documents(paper.read_published(ctx.lake), end)
+    except Exception as exc:  # the methodology page says so; the hour still goes live
+        print(json.dumps({"event": "paper_record_unavailable", "error": repr(exc)}), flush=True)
+        record, days = paper.record_documents(None, end, available=False)
+    record = paper_document(record, generated_at)
+    days = {d: paper_document(doc, generated_at) for d, doc in days.items()}
+    validate("paper", record)
+    for doc in days.values():
+        validate("paper_day", doc)
     status = status_document(ctx, end, generated_at)
     validate("snapshot", snapshot)
     validate("status", status)
-    dist = build_dist(snapshot, status, Path(os.environ.get("GE_DIST_DIR", SITE / "dist")))
+    dist = build_dist(
+        snapshot, status, Path(os.environ.get("GE_DIST_DIR", SITE / "dist")), record, days
+    )
     deployed = os.environ.get("GE_DEPLOY") == "1"
     if deployed:
         deploy(dist)

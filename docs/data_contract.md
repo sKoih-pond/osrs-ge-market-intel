@@ -1,6 +1,6 @@
 # Data contract v1
 
-The dashboard reads two files, published hourly as Workers static assets beside the page (ADR-0012, ADR-0015). Both are validated against their JSON Schema (draft 2020-12) before every deploy, and the schemas ship with the data.
+The dashboard reads these files, published hourly as Workers static assets beside the page (ADR-0012, ADR-0015). Both are validated against their JSON Schema (draft 2020-12) before every deploy, and the schemas ship with the data.
 
 | File | URL | Schema |
 |---|---|---|
@@ -18,6 +18,13 @@ One closed hour (`data_as_of` is its end, exclusive) under one execution policy 
 - `tax`, `data_grade`: the rule and thresholds in force, so a reader can check any number.
 - `execution_grade` (1.1.0): the Execution grade's rule (`exec-grade-v1`: the window in days, the minimum filled ideas, grade A's minimum share of the promise kept), when it was graded, and `available`, which is false when the paper record could not be read that hour. Each idea then carries `execution_grade` (`A`, `B`, `C`, or null when not rated) and `execution_record` (null when the item has no scored idea in the window): ideas scored and filled, wins, losses, realised and promised GP, and the share kept in percent. Rules: `docs/methodology/paper_record.md` (ADR-0022).
 - `attribution`, `licence`: the data is CC BY-NC-SA 3.0 (ADR-0013).
+
+## `paper.json` and `paper/<date>.json` (paper record 1.0.0, from 5 December 2026)
+
+The paper record (AT7, ADR-0022): every published idea scored 24 hours after it went live, under the rules in `docs/methodology/paper_record.md`. Items that cannot be re-sold as bought are left out.
+
+- `paper.json` (`contracts/v1/paper.schema.json`): `available` (false when the record could not be read that hour), the scorer version and policy, `graded_at` (the hour it was built for), the first and last scored hours, `totals` (ideas, those that bought anything, wins, losses, flat, no fill, realised and promised GP, the median result of an idea that bought, and the share of the promise kept) and the same figures per UTC week from Monday (`weeks`), and `days`, the dates that have a day file.
+- `paper/<date>.json` (`contracts/v1/paper_day.schema.json`): for each of the last 7 UTC days with scored ideas, every published idea of the day: its hour, rank, item, prices and quantity, what it promised, when its entry opened, what it bought and when, what sold at the target, what was forced out at 24 hours and at what price (and where that price came from), the realised GP and the outcome.
 
 ## `status.json`
 

@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kohstack.tech/ge/data/v1/schema/paper.schema.json",
+  "title": "GE screener paper record: summary",
+  "description": "Every published idea scored 24 hours later under its execution policy (docs/methodology/paper_record.md). Amounts are whole GP; times are UTC, ISO 8601 with a Z suffix.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "contract_version",
+    "generated_at",
+    "scorer_version",
+    "attribution",
+    "licence",
+    "available",
+    "policy",
+    "graded_at",
+    "first_hour",
+    "last_hour",
+    "totals",
+    "weeks",
+    "days"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ge-intel/v1/paper"
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^1\\.\\d+\\.\\d+$"
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "available": {
+      "type": "boolean"
+    },
+    "scorer_version": {
+      "type": "string"
+    },
+    "policy": {
+      "type": "string"
+    },
+    "graded_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "first_hour": {
+      "$ref": "#/$defs/utc_or_null"
+    },
+    "last_hour": {
+      "$ref": "#/$defs/utc_or_null"
+    },
+    "totals": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/figures"
+        }
+      ]
+    },
+    "weeks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/week"
+      }
+    },
+    "days": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+      }
+    },
+    "attribution": {
+      "type": "string"
+    },
+    "licence": {
+      "$ref": "#/$defs/licence"
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "utc_or_null": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/utc"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "licence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "url"
+      ],
+      "properties": {
+        "name": {
+          "const": "CC BY-NC-SA 3.0"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "figures": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ideas",
+        "filled",
+        "wins",
+        "losses",
+        "flat",
+        "no_fill",
+        "realised_gp",
+        "promised_gp",
+        "median_filled_gp",
+        "share_kept_percent"
+      ],
+      "properties": {
+        "ideas": {
+          "$ref": "#/$defs/count"
+        },
+        "filled": {
+          "$ref": "#/$defs/count"
+        },
+        "wins": {
+          "$ref": "#/$defs/count"
+        },
+        "losses": {
+          "$ref": "#/$defs/count"
+        },
+        "flat": {
+          "$ref": "#/$defs/count"
+        },
+        "no_fill": {
+          "$ref": "#/$defs/count"
+        },
+        "realised_gp": {
+          "type": "integer"
+        },
+        "promised_gp": {
+          "type": "integer"
+        },
+        "median_filled_gp": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "share_kept_percent": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "week": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "week_start",
+        "ideas",
+        "filled",
+        "wins",
+        "losses",
+        "flat",
+        "no_fill",
+        "realised_gp",
+        "promised_gp",
+        "median_filled_gp",
+        "share_kept_percent"
+      ],
+      "properties": {
+        "ideas": {
+          "$ref": "#/$defs/count"
+        },
+        "filled": {
+          "$ref": "#/$defs/count"
+        },
+        "wins": {
+          "$ref": "#/$defs/count"
+        },
+        "losses": {
+          "$ref": "#/$defs/count"
+        },
+        "flat": {
+          "$ref": "#/$defs/count"
+        },
+        "no_fill": {
+          "$ref": "#/$defs/count"
+        },
+        "realised_gp": {
+          "type": "integer"
+        },
+        "promised_gp": {
+          "type": "integer"
+        },
+        "median_filled_gp": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "share_kept_percent": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "week_start": {
+          "$ref": "#/$defs/utc"
+        }
+      }
+    }
+  }
+}

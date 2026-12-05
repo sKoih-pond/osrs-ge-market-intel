@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kohstack.tech/ge/data/v1/schema/paper_day.schema.json",
+  "title": "GE screener paper record: one UTC day of published ideas",
+  "description": "Each published idea of the day and its scored outcome (docs/methodology/paper_record.md).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "contract_version",
+    "generated_at",
+    "scorer_version",
+    "attribution",
+    "licence",
+    "date",
+    "ideas"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ge-intel/v1/paper"
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^1\\.\\d+\\.\\d+$"
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "scorer_version": {
+      "type": "string"
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "ideas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "snapshot_at",
+          "rank",
+          "item_id",
+          "name",
+          "buy_price",
+          "sell_price",
+          "feasible_quantity",
+          "promised_gp",
+          "entry_start",
+          "bought_qty",
+          "buy_completed_at",
+          "sold_qty",
+          "forced_qty",
+          "forced_price",
+          "forced_price_source",
+          "realised_gp",
+          "outcome"
+        ],
+        "properties": {
+          "snapshot_at": {
+            "$ref": "#/$defs/utc"
+          },
+          "rank": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "item_id": {
+            "$ref": "#/$defs/count"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "buy_price": {
+            "type": "integer"
+          },
+          "sell_price": {
+            "type": "integer"
+          },
+          "feasible_quantity": {
+            "$ref": "#/$defs/count"
+          },
+          "promised_gp": {
+            "type": "integer"
+          },
+          "entry_start": {
+            "$ref": "#/$defs/utc"
+          },
+          "bought_qty": {
+            "$ref": "#/$defs/count"
+          },
+          "buy_completed_at": {
+            "$ref": "#/$defs/utc_or_null"
+          },
+          "sold_qty": {
+            "$ref": "#/$defs/count"
+          },
+          "forced_qty": {
+            "$ref": "#/$defs/count"
+          },
+          "forced_price": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "forced_price_source": {
+            "enum": [
+              "horizon_vwap",
+              "last_trade",
+              "none",
+              null
+            ]
+          },
+          "realised_gp": {
+            "type": "integer"
+          },
+          "outcome": {
+            "enum": [
+              "no_fill",
+              "win",
+              "loss",
+              "flat"
+            ]
+          }
+        }
+      }
+    },
+    "attribution": {
+      "type": "string"
+    },
+    "licence": {
+      "$ref": "#/$defs/licence"
+    }
+  },
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "utc_or_null": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/utc"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "licence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "url"
+      ],
+      "properties": {
+        "name": {
+          "const": "CC BY-NC-SA 3.0"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    }
+  }
+}
