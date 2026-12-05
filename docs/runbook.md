@@ -134,6 +134,14 @@ GE_LAKE_ROOT=data/lake .venv/bin/uv run ge-intel hourly --skip-guard
 
 Against the real lake, read the R2 key and secret from the Keychain into the command's environment (never into a file), set `CLOUDFLARE_ACCOUNT_ID`, and use `ge-intel run <task> --start ... --end ...`. `ge-intel hourly` against R2 requires the analytics token, which lives only in GitHub; check usage first through the Cloudflare dashboard when running tasks by hand.
 
+## Paper record (ADR-0022)
+
+`score_paper` runs last in every run and scores, once, each idea hour whose 24-hour horizon has closed and whose buckets are all recorded: normally the hour 25 hours back. Its `task_finished` line gives `hours_scored`, `ideas_scored`, `waiting` (the hours still missing a bucket) and `deferred` (ready hours past the 24-hour catch-up cap, scored by the next runs). An hour that stays in `waiting` for more than a day has a gap the 5-minute gap-fill has not healed: check `ge-intel gaps`. A failure here fails the run (so it alerts), but the hour has already gone live and the maintenance has run. An hourly run finds idea hours in the run log; an hour whose `build_snapshot` row was lost is scored only by a backfill. `publish` then shows the grade from the record as it stood. If the record cannot be read, the page says the grade is unavailable and the log has an `execution_grade_unavailable` line.
+
+- **Backfill** (one writer per table: only before the task is live, or with `hourly` disabled): `ge-intel run score_paper --start <first idea hour + 25 h> --end <a closed hour>`. An interval longer than an hour has no 24-hour cap.
+- **Never rewrite scored rows.** A rule change is a new `scorer_version` in `src/ge_intel/paper.py`, written beside the old rows in a reviewed pull request.
+- **Locally, read only:** `ge-intel paper pull`, `score` and `picks` (`docs/evidence/paper_record.md`).
+
 ## Useful commands
 
 - `ge-intel gaps`: how many 5-minute buckets are missing since the first recorded bucket.

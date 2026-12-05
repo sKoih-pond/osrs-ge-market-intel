@@ -7,7 +7,7 @@ The dashboard reads two files, published hourly as Workers static assets beside 
 | Screener snapshot | `https://kohstack.tech/ge/data/v1/snapshot.json` | `contracts/v1/snapshot.schema.json` (published at `/ge/data/v1/schema/`) |
 | Pipeline status | `https://kohstack.tech/ge/data/v1/status.json` | `contracts/v1/status.schema.json` |
 
-Conventions: prices and amounts are whole GP (integers); times are UTC, ISO 8601 with a `Z`; `contract_version` follows semantic versioning, and a `1.x` change only adds optional fields. Removing or renaming a field means `v2/` alongside `v1/`.
+Version 1.1.0 since 5 December 2026 (the Execution grade, optional fields). Validate a document against the schema published beside it (`/ge/data/v1/schema/`), which always matches its `contract_version`: the schemas reject unknown fields, so a 1.1.0 document fails the 1.0.0 schema although every field it adds is optional. Conventions: prices and amounts are whole GP (integers); times are UTC, ISO 8601 with a `Z`; `contract_version` follows semantic versioning, and a `1.x` change only adds optional fields. Removing or renaming a field means `v2/` alongside `v1/`.
 
 ## `snapshot.json`
 
@@ -16,6 +16,7 @@ One closed hour (`data_as_of` is its end, exclusive) under one execution policy 
 - `ideas`: at most 100, ranked by `net_gp` (net margin after tax times feasible quantity, ADR-0008). Only grade A or B data, positive net margin and a feasible quantity of at least 1. Items that cannot be bought and re-sold as bought (`src/ge_intel/seeds/not_flippable.csv`, today the Old school bond) are never ideas (ADR-0008 amendment). Each idea carries the inputs behind its numbers: the price window, last trade times, volumes, the Data grade and its one-line reason.
 - `counts`: how many items were priced (`items_priced`); how many are ideas (`ideas`: they clear the tax with sound data, have a feasible quantity of at least 1 and can be re-sold as bought) and how many of those are listed (`ideas_published`); the rows per Data grade; and `withheld_grade_c_with_margin`, the items that showed a margin but whose data was grade C. An item on the not-flippable list is in neither `ideas` nor `withheld_grade_c_with_margin`.
 - `tax`, `data_grade`: the rule and thresholds in force, so a reader can check any number.
+- `execution_grade` (1.1.0): the Execution grade's rule (`exec-grade-v1`: the window in days, the minimum filled ideas, grade A's minimum share of the promise kept), when it was graded, and `available`, which is false when the paper record could not be read that hour. Each idea then carries `execution_grade` (`A`, `B`, `C`, or null when not rated) and `execution_record` (null when the item has no scored idea in the window): ideas scored and filled, wins, losses, realised and promised GP, and the share kept in percent. Rules: `docs/methodology/paper_record.md` (ADR-0022).
 - `attribution`, `licence`: the data is CC BY-NC-SA 3.0 (ADR-0013).
 
 ## `status.json`

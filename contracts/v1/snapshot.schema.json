@@ -50,6 +50,20 @@
         "thresholds": {"type": "object", "additionalProperties": {"type": "integer"}}
       }
     },
+    "execution_grade": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "scorer_version", "available", "graded_at", "window_days", "min_filled_ideas", "a_min_share_kept_percent"],
+      "properties": {
+        "version": {"type": "string"},
+        "scorer_version": {"type": "string"},
+        "available": {"type": "boolean"},
+        "graded_at": {"$ref": "#/$defs/utc"},
+        "window_days": {"type": "integer", "minimum": 1},
+        "min_filled_ideas": {"type": "integer", "minimum": 1},
+        "a_min_share_kept_percent": {"type": "integer", "minimum": 0, "maximum": 100}
+      }
+    },
     "regime_id": {"type": "string"},
     "counts": {
       "type": "object",
@@ -96,7 +110,27 @@
           "last_instant_buy_at": {"oneOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]},
           "last_instant_sell_at": {"oneOf": [{"$ref": "#/$defs/utc"}, {"type": "null"}]},
           "price_window_start": {"$ref": "#/$defs/utc"},
-          "price_window_end": {"$ref": "#/$defs/utc"}
+          "price_window_end": {"$ref": "#/$defs/utc"},
+          "execution_grade": {"enum": ["A", "B", "C", null]},
+          "execution_record": {
+            "oneOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ideas_scored", "ideas_filled", "wins", "losses", "realised_gp", "promised_gp", "share_kept_percent"],
+                "properties": {
+                  "ideas_scored": {"$ref": "#/$defs/count"},
+                  "ideas_filled": {"$ref": "#/$defs/count"},
+                  "wins": {"$ref": "#/$defs/count"},
+                  "losses": {"$ref": "#/$defs/count"},
+                  "realised_gp": {"type": "integer"},
+                  "promised_gp": {"type": "integer"},
+                  "share_kept_percent": {"type": ["number", "null"]}
+                }
+              }
+            ]
+          }
         }
       }
     },

@@ -3,8 +3,9 @@
 - `check_duplicates` (daily): no (item, bucket) pair appears twice in a day's partition of
   `silver/prices_5m`, and no bucket appears twice in the manifest. Duplicates can only arise
   within a bucket, so checking each day's partition once covers the whole table.
-- `compact_daily` (daily): the same table steps as `maintain` for the two unpartitioned tables
-  that gain one small file per commit (`DAILY_TABLES`), so the weekly pass finds them small.
+- `compact_daily` (daily): the same table steps as `maintain` for the tables that gain one
+  small file per commit and are read every hour (`DAILY_TABLES`), so the weekly pass finds them
+  small and the hourly reads stay cheap.
 - `maintain` (weekly, ADR-0015 layer 2): retention (ADR-0019), then compaction, `VACUUM` with
   7-day retention in full mode (so files left by crashed writers go too, spike S1 rule 4),
   expired-log clean-up and a fresh checkpoint, one table at a time. It reports each table's
@@ -35,11 +36,14 @@ from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import BUCKETS, ITEMS, LATEST, PRICES, PRICES_SCHEMA, Context
 from ge_intel.lake import ZSTD
 from ge_intel.ops import TASK_RUNS
+from ge_intel.paper import RECORD
 
 RETENTION_HOURS = 7 * 24
-TABLES = (PRICES, BUCKETS, LATEST, ITEMS, SNAPSHOT, TASK_RUNS)
-# Unpartitioned, one small file per commit (about 170 and 370 a week): compacted daily too.
-DAILY_TABLES = (BUCKETS, TASK_RUNS)
+TABLES = (PRICES, BUCKETS, LATEST, ITEMS, SNAPSHOT, TASK_RUNS, RECORD)  # RECORD is never deleted
+# One small file per commit and read every hour: the manifest and the run log (unpartitioned,
+# about 170 and 370 files a week), and the paper record, whose grade and page read its recent
+# days each hour (ADR-0022). Compacted daily too.
+DAILY_TABLES = (BUCKETS, TASK_RUNS, RECORD)
 
 
 @dataclass(frozen=True)
@@ -324,8 +328,9 @@ def maintain(ctx: Context, start: datetime, end: datetime) -> dict:
 
 
 def compact_daily(ctx: Context, start: datetime, end: datetime) -> dict:
-    """The weekly maintenance's table steps, every day, for the two unpartitioned tables that
-    gain one small file per commit (`DAILY_TABLES`). Compacted weekly, a week of their files
-    took 163 and 365 seconds on 2 November 2026, each one step the run's time budget cannot
-    split; a day's files take about a minute for the run log and half that for the manifest."""
+    """The weekly maintenance's table steps, every day, for the tables that gain one small
+    file per commit and are read every hour (`DAILY_TABLES`). Compacted weekly, a week of the
+    run log's and the manifest's files took 365 and 163 seconds on 2 November 2026, each one step
+    the run's time budget cannot split; a day's files take about a minute for the run log and
+    half that for the manifest."""
     return tidy_tables(ctx, DAILY_TABLES)

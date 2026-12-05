@@ -5,6 +5,7 @@ const DATA = "/ge/data/v1/";
 const gp = new Intl.NumberFormat("en-AU");
 const LIMITED_BY = { volume: "market volume", buy_limit: "buy limit", capital: "capital" };
 const GRADE_LABEL = { A: "sound", B: "usable with care", C: "withheld" };
+const EXEC_LABEL = { A: "held up on paper", B: "held up in part on paper", C: "lost money on paper" };
 
 function utc(iso, withDate = true) {
   if (!iso) return "unknown";
@@ -74,7 +75,34 @@ function fact(dl, term, value, defId) {
   dl.append(dt, el("dd", {}, value));
 }
 
-function card(idea) {
+// AT1: the Execution grade, read from the item's own paper record (docs/methodology/paper_record.md).
+function execution(idea, meta) {
+  if (!meta) return null; // a snapshot from before contract 1.1.0
+  const link = (text, label, cls) =>
+    el("a", { href: "#def-execution_grade", class: `badge exec ${cls}`, "aria-label": label }, text);
+  if (!meta.available) {
+    return el("p", { class: "grade" }, link("Execution ?", "Execution grade unavailable", "grade-none"), " Unavailable this hour.");
+  }
+  const rec = idea.execution_record;
+  if (!rec) {
+    return el("p", { class: "grade" }, link("Execution –", "Execution grade: no record", "grade-none"),
+      ` No scored ideas for this item in the ${meta.window_days} days to ${utc(meta.graded_at)}.`);
+  }
+  const g = idea.execution_grade;
+  const n = (count, word) => `${gp.format(count)} ${word}${count === 1 ? "" : "s"}`;
+  const kept = rec.share_kept_percent === null ? "nothing was promised" : `${rec.share_kept_percent}% of the promised net GP kept`;
+  const record =
+    `${n(rec.ideas_scored, "idea")} scored in the ${meta.window_days} days to ${utc(meta.graded_at)}: ` +
+    `${gp.format(rec.ideas_filled)} bought something, ${gp.format(rec.wins)} won, ${gp.format(rec.losses)} lost; ${kept}.`;
+  if (!g) {
+    return el("p", { class: "grade" }, link("Execution –", "Execution grade: not rated yet", "grade-none"),
+      ` Not rated yet (needs ${meta.min_filled_ideas} filled ideas). ${record}`);
+  }
+  return el("p", { class: "grade" }, link(`Execution ${g}`, `Execution grade ${g}, ${EXEC_LABEL[g]}`, `grade-${g}`),
+    ` ${EXEC_LABEL[g][0].toUpperCase()}${EXEC_LABEL[g].slice(1)}: ${record}`);
+}
+
+function card(idea, meta) {
   const facts = el("dl", { class: "facts" });
   fact(facts, "Buy at", amount(idea.buy_price, " GP"), "buy_price");
   fact(facts, "Sell at", amount(idea.sell_price, " GP"), "sell_price");
@@ -105,6 +133,7 @@ function card(idea) {
     el("h3", {}, `${idea.rank}. ${idea.name}`),
     el("p", { class: "net" }, el("a", { href: "#def-net_gp", text: "Net" }), " ", amount(idea.net_gp, " GP")),
     grade,
+    ...[execution(idea, meta)].filter(Boolean),
     facts,
   );
 }
@@ -120,7 +149,7 @@ async function screener() {
       `${gp.format(c.ideas)} items clear the tax with grade A or B data and can be re-sold as bought; the top ${c.ideas_published} are listed. ` +
       `${gp.format(c.withheld_grade_c_with_margin)} more show a margin but are withheld because their data is grade C.`;
     const list = document.getElementById("ideas");
-    list.replaceChildren(...snapshot.ideas.map(card));
+    list.replaceChildren(...snapshot.ideas.map((idea) => card(idea, snapshot.execution_grade)));
     if (!snapshot.ideas.length) list.replaceChildren(el("li", { text: "No item that can be re-sold as bought clears the tax with sound data this hour. Check back after the next update." }));
   } catch (err) {
     fail(err);
