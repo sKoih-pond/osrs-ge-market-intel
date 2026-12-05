@@ -15,7 +15,7 @@ import pytest
 from conftest import make_context
 from deltalake import DeltaTable
 
-from ge_intel import history, ingest, lake, maintain, ops, publish, tasks
+from ge_intel import history, ingest, lake, maintain, ops, paper, publish, tasks
 from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import LATEST, PRICES
 from ge_intel.lake import content_hash
@@ -453,7 +453,8 @@ def test_daily_compaction_touches_only_the_append_tables(root):
     versions = {t: ctx.lake.table(t).version() for t in others}
     rows: list[dict] = []
     out = tasks.run_task(ctx, "compact_daily", END - DAY, END, force=False, rows=rows)
-    assert set(out["tables"]) == set(maintain.DAILY_TABLES)
+    # The paper record does not exist on this lake; a table not created yet is skipped.
+    assert set(out["tables"]) == set(maintain.DAILY_TABLES) - {paper.RECORD}
     assert all(t["files"] == 1 and t["files_removed"] == 4 for t in out["tables"].values())
     assert {t: ctx.lake.table(t).version() for t in others} == versions
     json.dumps(out)  # recorded in ops/task_runs

@@ -413,6 +413,22 @@ def entry_start(hour: datetime, published_at: datetime | None) -> datetime:
     return datetime.fromtimestamp(whole, tz=UTC)
 
 
+def built_idea_hours(run_rows: list[dict], oldest: datetime, newest: datetime) -> set[datetime]:
+    """Hour ends in [oldest, newest] whose snapshot build succeeded with at least one idea, from
+    the run log. An hour whose build row was lost (a run killed before it wrote its log) is
+    found only by a backfill, which reads the mart itself."""
+    import json
+
+    hours = set()
+    for r in run_rows:
+        if r["task"] != "build_snapshot" or r["status"] != "success":
+            continue
+        end = r["interval_end"]
+        if oldest <= end <= newest and (json.loads(r["detail"] or "{}").get("ideas") or 0) > 0:
+            hours.add(end)
+    return hours
+
+
 def score_paper(ctx, start: datetime, end: datetime) -> dict:
     """Score every idea hour whose horizon has closed by `end` and that has no record yet, from
     `end - 25 h` back to `start - 25 h` or the lookback, whichever is earlier. An hour is scored
@@ -429,21 +445,27 @@ def score_paper(ctx, start: datetime, end: datetime) -> dict:
         ("snapshot_at", ">=", oldest),
         ("snapshot_at", "<=", newest),
     ]
-    idea_hours = _hours(
-        ctx.lake.read(
-            SNAPSHOT,
-            columns=["snapshot_at"],
-            filters=[*window, ("is_idea", "=", True), ("policy_id", "=", CASUAL_V1.id)],
+    hourly = end - start <= timedelta(hours=1)  # a longer interval is a backfill
+    publish_runs = [r for r in runs(ctx.lake, ctx.cache) if r["task"] == "publish"]
+    if hourly:
+        # The run log is read once a run already; the mart is compacted only weekly, so a
+        # week of its hourly files would cost about 340 reads a run to list the same hours.
+        idea_hours = built_idea_hours(runs(ctx.lake, ctx.cache), oldest, newest)
+    else:
+        idea_hours = _hours(
+            ctx.lake.read(
+                SNAPSHOT,
+                columns=["snapshot_at"],
+                filters=[*window, ("is_idea", "=", True), ("policy_id", "=", CASUAL_V1.id)],
+            )
         )
-    )
     done = _hours(ctx.lake.read(RECORD, columns=["snapshot_at"], filters=window))
     todo = sorted(idea_hours - done)
-    if end - start <= timedelta(hours=1):  # an hourly run; a longer interval is a backfill
+    if hourly:
         todo = todo[:MAX_HOURS_PER_RUN]
     if not todo:
         return {"hours_scored": 0, "ideas_scored": 0, "waiting": []}
 
-    publish_runs = [r for r in runs(ctx.lake, ctx.cache) if r["task"] == "publish"]
     published = first_publish_times(publish_runs)
     horizon = timedelta(hours=CASUAL_V1.exit_horizon_hours)
     starts = {h: entry_start(h, published.get(h)) for h in todo}

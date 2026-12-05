@@ -45,7 +45,7 @@ def grid(start, end):
     return out
 
 
-def lake_with(tmp_path, hours, *, missing=(), published=None, prices_until=None):
+def lake_with(tmp_path, hours, *, missing=(), published=None, prices_until=None, built=None):
     """Idea rows for `hours`, two-sided trading in every bucket that fills and sells everything,
     a full bucket manifest except `missing`, and each hour published 9.5 minutes after it."""
     ctx = make_context(tmp_path / "lake")
@@ -93,6 +93,21 @@ def lake_with(tmp_path, hours, *, missing=(), published=None, prices_until=None)
                 "orchestrator": "local",
             }
             for h, at in published.items()
+        ]
+        + [
+            {
+                "run_id": "r",
+                "task": "build_snapshot",
+                "interval_start": h - HOUR,
+                "interval_end": h,
+                "started_at": h + FIVE,
+                "finished_at": h + FIVE,
+                "status": "success",
+                "detail": {"ideas": 1},
+                "code_version": "t",
+                "orchestrator": "local",
+            }
+            for h in (built if built is not None else hours)
         ],
     )
     return ctx
@@ -192,3 +207,12 @@ MART_EXTRA = {
     "price_window_start": H - HOUR,
     "price_window_end": H,
 }
+
+
+def test_an_hourly_run_finds_hours_from_the_run_log_and_a_backfill_from_the_mart(tmp_path):
+    # The build of H was not logged (a run killed before it wrote its log): an hourly run
+    # cannot see it, a backfill does.
+    ctx = lake_with(tmp_path, [H], built=[])
+    assert run(ctx, H + timedelta(hours=25))["hours_scored"] == 0
+    ctx.cache.clear()
+    assert paper.score_paper(ctx, H, H + timedelta(hours=25))["hours_scored"] == 1
