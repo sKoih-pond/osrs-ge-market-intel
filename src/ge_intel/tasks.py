@@ -71,9 +71,6 @@ REGISTRY: dict[str, Task] = {
             refuse_old=refuse_old_rebuild,  # ADR-0019 amendment of 12 November 2026
         ),
         Task("publish", publish.publish, ("build_snapshot",), "hourly", ()),
-        # After the publish, so a fault here never holds up the hour going live (AT4). The page
-        # reads the grade from the record earlier runs wrote.
-        Task("score_paper", paper.score_paper, ("ingest_5m", "publish"), "hourly", (paper.RECORD,)),
         Task("check_duplicates", maintain.check_duplicates, ("ingest_5m",), "daily", ()),
         Task(
             "compact_daily",
@@ -83,6 +80,9 @@ REGISTRY: dict[str, Task] = {
             maintain.DAILY_TABLES,
         ),
         Task("maintain", maintain.maintain, ("publish", "check_duplicates"), "weekly", ()),
+        # Last: a fault here never holds up the hour going live (AT4) or the maintenance. The
+        # page reads the grade from the record earlier runs wrote (ADR-0022).
+        Task("score_paper", paper.score_paper, ("ingest_5m", "publish"), "hourly", (paper.RECORD,)),
     )
 }
 

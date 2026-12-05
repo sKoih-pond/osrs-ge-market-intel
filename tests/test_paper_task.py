@@ -221,3 +221,38 @@ def test_an_hourly_run_finds_hours_from_the_run_log_and_a_backfill_from_the_mart
 def test_before_the_record_exists_the_grade_is_unavailable(tmp_path):
     ctx = make_context(tmp_path / "lake")
     assert paper.grades_for(ctx.lake, H) is None
+
+
+def test_hours_stuck_on_a_missing_bucket_never_starve_ready_ones(tmp_path):
+    # One bucket missing at H+12h: the 12 hours whose window holds it wait; the 18 after
+    # them are scored, though the 24-hour cap would otherwise fill with the waiting ones.
+    hours = [H + k * HOUR for k in range(30)]
+    ctx = lake_with(tmp_path, hours, missing={H + timedelta(hours=12)})
+    out = run(ctx, hours[-1] + timedelta(hours=25))
+    assert out["hours_scored"] == 18 and len(out["waiting"]) == 12
+
+
+def test_each_row_counts_the_outage_buckets_in_its_window(tmp_path):
+    ctx = lake_with(tmp_path, [H])
+    manifest = ctx.lake.read(BUCKETS).to_pylist()
+    for m in manifest:
+        if m["bucket_start"] in (H + timedelta(hours=2), H + timedelta(hours=30)):
+            m["status"] = "outage"  # the first is inside the window, the second after it
+    ctx.lake.write(BUCKETS, pa.Table.from_pylist(manifest, BUCKETS_SCHEMA))
+    run(ctx, H + timedelta(hours=25))
+    assert record(ctx)[0]["outage_buckets"] == 1
+
+
+def test_a_new_scorer_version_scores_beside_the_old_rows(tmp_path, monkeypatch):
+    ctx = lake_with(tmp_path, [H])
+    run(ctx, H + timedelta(hours=25))
+    monkeypatch.setattr(paper, "SCORER_VERSION", "paper-v2")
+    assert run(ctx, H + timedelta(hours=25))["hours_scored"] == 1
+    assert sorted(r["scorer_version"] for r in record(ctx)) == ["paper-v1", "paper-v2"]
+    assert paper.grades_for(ctx.lake, H + timedelta(days=2))[1]["ideas_scored"] == 1
+
+
+def test_scoring_runs_last_so_a_fault_skips_no_maintenance():
+    from ge_intel import tasks
+
+    assert list(tasks.REGISTRY)[-1] == "score_paper"

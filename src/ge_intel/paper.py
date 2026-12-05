@@ -430,10 +430,11 @@ def built_idea_hours(run_rows: list[dict], oldest: datetime, newest: datetime) -
 
 
 def score_paper(ctx, start: datetime, end: datetime) -> dict:
-    """Score every idea hour whose horizon has closed by `end` and that has no record yet, from
-    `end - 25 h` back to `start - 25 h` or the lookback, whichever is earlier. An hour is scored
-    once and never rewritten (docs/methodology/paper_record.md). One whose window is not all
-    recorded yet, or whose horizon is still open (an hour that went live late), waits."""
+    """Score every idea hour whose horizon has closed by `end` and that has no record under this
+    scorer version yet, from `end - 25 h` back to `start - 25 h` or the lookback, whichever is
+    earlier. An hour is scored once and never rewritten (docs/methodology/paper_record.md). One
+    whose window is not all recorded yet, or whose horizon is still open (an hour that went
+    live late), waits; an hourly run scores at most 24 ready hours, oldest first."""
     from ge_intel.build import SNAPSHOT
     from ge_intel.ingest import BUCKETS, PRICES
     from ge_intel.ops import first_publish_times, runs
@@ -446,11 +447,11 @@ def score_paper(ctx, start: datetime, end: datetime) -> dict:
         ("snapshot_at", "<=", newest),
     ]
     hourly = end - start <= timedelta(hours=1)  # a longer interval is a backfill
-    publish_runs = [r for r in runs(ctx.lake, ctx.cache) if r["task"] == "publish"]
+    run_rows = runs(ctx.lake, ctx.cache)
     if hourly:
         # The run log is read once a run already; the mart is compacted only weekly, so a
         # week of its hourly files would cost about 340 reads a run to list the same hours.
-        idea_hours = built_idea_hours(runs(ctx.lake, ctx.cache), oldest, newest)
+        idea_hours = built_idea_hours(run_rows, oldest, newest)
     else:
         idea_hours = _hours(
             ctx.lake.read(
@@ -459,33 +460,57 @@ def score_paper(ctx, start: datetime, end: datetime) -> dict:
                 filters=[*window, ("is_idea", "=", True), ("policy_id", "=", CASUAL_V1.id)],
             )
         )
-    done = _hours(ctx.lake.read(RECORD, columns=["snapshot_at"], filters=window))
+    done = _hours(
+        ctx.lake.read(
+            RECORD,
+            columns=["snapshot_at"],
+            filters=[*window, ("scorer_version", "=", SCORER_VERSION)],
+        )
+    )
     todo = sorted(idea_hours - done)
-    if hourly:
-        todo = todo[:MAX_HOURS_PER_RUN]
     if not todo:
-        return {"hours_scored": 0, "ideas_scored": 0, "waiting": []}
+        return {"hours_scored": 0, "ideas_scored": 0, "waiting": [], "deferred": 0}
 
-    published = first_publish_times(publish_runs)
+    published = first_publish_times([r for r in run_rows if r["task"] == "publish"])
     horizon = timedelta(hours=CASUAL_V1.exit_horizon_hours)
     starts = {h: entry_start(h, published.get(h)) for h in todo}
     manifest = ctx.lake.read(
         BUCKETS,
-        columns=["bucket_start"],
+        columns=["bucket_start", "status"],
         filters=[
             ("bucket_start", ">=", min(starts.values())),
             ("bucket_start", "<", max(starts.values()) + horizon),
         ],
     )
-    recorded = set(manifest.column("bucket_start").to_pylist()) if manifest is not None else set()
+    status = {}
+    if manifest is not None:
+        status = dict(
+            zip(
+                manifest.column("bucket_start").to_pylist(),
+                manifest.column("status").to_pylist(),
+                strict=True,
+            )
+        )
     steps = int(horizon / FIVE_MINUTES)
-    ready, waiting = [], []
-    for hour in todo:
-        t0 = starts[hour]
-        complete = all(t0 + k * FIVE_MINUTES in recorded for k in range(steps))
-        (ready if t0 + horizon <= end and complete else waiting).append(hour)
+    ready, waiting, outages = [], [], {}
+    for hour in todo:  # readiness first, so hours stuck on a missing bucket never starve the rest
+        window_buckets = [starts[hour] + k * FIVE_MINUTES for k in range(steps)]
+        if starts[hour] + horizon <= end and all(b in status for b in window_buckets):
+            ready.append(hour)
+            outages[hour] = sum(status[b] == "outage" for b in window_buckets)
+        else:
+            waiting.append(hour)
+    deferred = 0
+    if hourly and len(ready) > MAX_HOURS_PER_RUN:
+        deferred = len(ready) - MAX_HOURS_PER_RUN
+        ready = ready[:MAX_HOURS_PER_RUN]
     if not ready:
-        return {"hours_scored": 0, "ideas_scored": 0, "waiting": [iso(h) for h in waiting]}
+        return {
+            "hours_scored": 0,
+            "ideas_scored": 0,
+            "waiting": [iso(h) for h in waiting],
+            "deferred": 0,
+        }
 
     first, last = min(starts[h] for h in ready), max(starts[h] for h in ready) + horizon
     ideas = ctx.lake.read(
@@ -521,14 +546,24 @@ def score_paper(ctx, start: datetime, end: datetime) -> dict:
         }
     )
     record = score(connect_tables(ideas, prices, pub), end=end).to_arrow_table()
+    # Outage buckets (docs/methodology/outage_rule.md) hold thin coverage, which the rules read
+    # as no trade: each row says how many its window held.
+    record = record.append_column(
+        "outage_buckets",
+        pa.array([outages[h] for h in record.column("snapshot_at").to_pylist()], pa.int32()),
+    )
     days = ", ".join(f"'{d.isoformat()}'" for d in sorted({h.date() for h in ready}))
     hours = ", ".join(f"'{sql_ts(h)}'" for h in ready)
     ctx.lake.write(
         RECORD,
         record,
-        predicate=f"snapshot_date IN ({days}) AND snapshot_at IN ({hours})",
+        predicate=(
+            f"snapshot_date IN ({days}) AND snapshot_at IN ({hours}) "
+            f"AND scorer_version = '{SCORER_VERSION}'"
+        ),
         partition_by=["snapshot_date"],
         metadata=ctx.metadata("score_paper", start, end),
+        schema_mode="merge",  # the record may gain columns, as the mart does
     )
     return {
         "hours_scored": len(ready),
@@ -536,6 +571,7 @@ def score_paper(ctx, start: datetime, end: datetime) -> dict:
         "first_hour": iso(ready[0]),
         "last_hour": iso(ready[-1]),
         "waiting": [iso(h) for h in waiting],
+        "deferred": deferred,
     }
 
 
@@ -554,7 +590,10 @@ def grades_for(lake, as_of: datetime) -> dict[int, dict] | None:
             "outcome",
             "not_flippable",
         ],
-        filters=[("snapshot_date", ">=", (as_of - timedelta(days=GRADE_DAYS + 1)).date())],
+        filters=[
+            ("snapshot_date", ">=", (as_of - timedelta(days=GRADE_DAYS + 1)).date()),
+            ("scorer_version", "=", SCORER_VERSION),
+        ],
     )
     if record is None:
         return None
