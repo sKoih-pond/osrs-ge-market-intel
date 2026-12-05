@@ -7,6 +7,7 @@
     ge-intel tasks
     ge-intel history plan|download|build|check-1h|fill|upload|pull|push [--dry-run] [--limit N]
     ge-intel history parity [--against DIR] [--r2] [--r2-files]
+    ge-intel paper pull|score|picks [--cache DIR]
 
 Exit codes: 0 committed success; 1 a task failed, or two builds are not equivalent; 2 R2 usage
 unreadable; 3 halted by the cost guard; 4 a history step's inputs are not ready. Logs are JSON
@@ -20,10 +21,20 @@ import json
 import os
 import sys
 import traceback
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ge_intel import cost_guard, history, history_tasks, ingest, kaggle, ops, parity, tasks
+from ge_intel import (
+    cost_guard,
+    history,
+    history_tasks,
+    ingest,
+    kaggle,
+    ops,
+    paper,
+    parity,
+    tasks,
+)
 from ge_intel.cost_guard import RunBudget
 from ge_intel.ingest import Context
 from ge_intel.lake import Lake
@@ -167,6 +178,58 @@ def run_history(
     return 0
 
 
+PICKS_MAX_AGE = timedelta(hours=2)  # the page's own staleness limit (AT3)
+
+
+def run_paper(step: str, cache: Path) -> int:
+    """Local and read only: nothing here writes to the lake or publishes."""
+    if step == "pull":
+        root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
+        options = None
+        if root.startswith("s3://"):
+            from ge_intel.lake import r2_storage_options
+
+            options = r2_storage_options(
+                os.environ["CLOUDFLARE_ACCOUNT_ID"],
+                os.environ["R2_ACCESS_KEY_ID"],
+                os.environ["R2_SECRET_ACCESS_KEY"],
+            )
+        tasks.log("paper", step=step, rows=paper.pull(cache, root, options))
+        exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
+        return 0
+    needed = [f"{name.replace('/', '__')}.parquet" for name in paper.PULL]
+    if step == "picks":
+        needed.append("paper_scored.parquet")
+    missing = [n for n in needed if not (cache / n).exists()]
+    if missing:
+        tasks.log("paper", step=step, ready=False, missing=missing, hint="run pull, then score")
+        return 4
+    con = paper.connect_cache(cache)
+    if step == "score":
+        end = paper.data_end(con)
+        paper.score(con, end=end).write_parquet(str(cache / "paper_scored.parquet"))
+        summary = con.sql(
+            f"select count(*), count(*) filter (where published and not not_flippable) "
+            f"from read_parquet('{cache}/paper_scored.parquet')"
+        ).fetchone()
+        tasks.log("paper", step=step, data_end=iso(end), scored=summary[0], published=summary[1])
+        return 0
+    con.sql(f"create view scored as select * from read_parquet('{cache}/paper_scored.parquet')")
+    hour = paper.newest_hour(con)
+    age = datetime.now(UTC) - hour
+    if age > PICKS_MAX_AGE:  # prices move: a sheet from an old hour is not one to trade on
+        tasks.log("paper", step=step, ready=False, hour=iso(hour), hint="pull and score again")
+        return 4
+    rows = paper.picks(con, hour)
+    keep = (
+        "snapshot_at item_id name members probe buy_price sell_price net_margin feasible_quantity "
+        "total_cost net_gp expected_gp ideas_filled wins losses capture"
+    ).split()
+    for r in rows:
+        print(json.dumps({k: r[k] for k in keep}, default=str))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ge-intel")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -196,8 +259,15 @@ def main(argv: list[str] | None = None) -> int:
     hist.add_argument("--against", type=Path, help="parity: the other build (default <dir>/spark)")
     hist.add_argument("--r2", action="store_true", help="parity: also R2's counts (read only)")
     hist.add_argument("--r2-files", action="store_true", help="parity: also R2's own files")
+    pap = sub.add_parser(
+        "paper", help="paper record (AT7): copy inputs, score every idea, list ideas to try"
+    )
+    pap.add_argument("step", choices=("pull", "score", "picks"))
+    pap.add_argument("--cache", type=Path, default=Path("data/cache"), help="git-ignored folder")
     args = ap.parse_args(argv)
 
+    if args.cmd == "paper":
+        return run_paper(args.step, args.cache)
     if args.cmd == "history":
         return run_history(
             args.step, args.dry_run, args.limit, args.against, args.r2, args.r2_files
