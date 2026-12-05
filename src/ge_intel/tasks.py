@@ -182,6 +182,23 @@ def interval_for(ctx: Context, task: Task, end_hour: datetime) -> tuple[datetime
     raise ValueError(task.cadence)
 
 
+def first_slot(ctx: Context, end_hour: datetime) -> bool:
+    """The run is in its hour's first slot: up to `FIRST_SLOT_GRACE` after the hour closed (never
+    before it, as a dispatch with `end` set to an hour not closed yet would be)."""
+    return timedelta(0) <= ctx.now() - end_hour < FIRST_SLOT_GRACE
+
+
+def missed_previous_hour(ctx: Context, end_hour: datetime) -> datetime | None:
+    """The hour before `end_hour` if it never went live although an earlier hour did."""
+    previous = end_hour - HOUR
+    published = ops.first_publish_times(
+        [r for r in ops.runs(ctx.lake, ctx.cache) if r["task"] == "publish"]
+    )
+    if previous in published or not any(h < previous for h in published):
+        return None
+    return previous
+
+
 def hourly(
     ctx: Context,
     end_hour: datetime,
@@ -202,7 +219,7 @@ def hourly(
     rows: list[dict] = []
     started = datetime.now(UTC)
     ctx.deadline = started + budget
-    outcome, failed_task, deferred = "success", None, []
+    outcome, failed_task, deferred, missed = "success", None, [], None
     try:
         for name, task in REGISTRY.items():
             if only and name not in only:
@@ -214,7 +231,7 @@ def hourly(
             try:
                 run_task(ctx, name, start, end, force=force, rows=rows, newest=newest)
             except UpstreamIncomplete as exc:
-                if ctx.now() - end_hour < FIRST_SLOT_GRACE:
+                if first_slot(ctx, end_hour):
                     log("upstream_waiting", task=name, reason=str(exc), retry="the :26 run")
                     outcome, failed_task = "waiting", name
                 else:
@@ -225,6 +242,12 @@ def hourly(
                 traceback.print_exc()
                 outcome, failed_task = "failed", name
                 break
+        # The alert a waiting run hands on: if the hour before never went live, say so once,
+        # in this hour's first slot, whatever the reason (AT4).
+        missed = missed_previous_hour(ctx, end_hour) if first_slot(ctx, end_hour) else None
+        if missed is not None and outcome != "failed":
+            log("missed_hour", hour=iso(missed), reason="never published; its deadline passed")
+            outcome = "failed"
     finally:
         if deferred:
             log("tasks_deferred", tasks=deferred, reason="run time budget")
@@ -241,6 +264,7 @@ def hourly(
                     "status": outcome,
                     "detail": {
                         "failed_task": failed_task,
+                        "missed_hour": iso(missed) if missed else None,
                         "deferred": deferred,
                         "commits": ctx.lake.commits,
                     },

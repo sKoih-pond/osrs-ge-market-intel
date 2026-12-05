@@ -16,7 +16,7 @@ Repository settings the workflows read: secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_A
 
 ## Exit codes
 
-`0` committed success, or a `:06` run that found the hour's last bucket not published yet and left the hour to the `:26` run (its log says `upstream_waiting`; it does not alert, and the `hourly` row in `ops/task_runs` says `waiting`); `1` a task failed (the log names it, and the rest of the run stops); `2` R2 usage unreadable, run not started; `3` halted by the cost guard, run not started.
+`0` committed success, or a `:06` run that found the hour's last bucket not published yet and left the hour to the `:26` run (its log says `upstream_waiting`; it does not alert, and the `hourly` row in `ops/task_runs` says `waiting`; if that hour then never goes live, the next hour's `:06` run fails with a `missed_hour` line, so the miss still alerts once); `1` a task failed (the log names it, and the rest of the run stops); `2` R2 usage unreadable, run not started; `3` halted by the cost guard, run not started.
 
 ## A run failed
 

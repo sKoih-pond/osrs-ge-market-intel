@@ -137,3 +137,49 @@ def test_the_same_wait_in_the_last_slot_is_a_failure(lake_root, monkeypatch):
     monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
     ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=27))  # the :26 run
     assert tasks.hourly(ctx, FIXTURE_END) == 1
+
+
+def publish_row(hour):
+    at = hour + timedelta(minutes=9)
+    return {
+        "run_id": "r",
+        "task": "publish",
+        "interval_start": hour - timedelta(hours=1),
+        "interval_end": hour,
+        "started_at": at,
+        "finished_at": at,
+        "status": "success",
+        "detail": {},
+        "code_version": "t",
+        "orchestrator": "t",
+    }
+
+
+def test_the_next_first_slot_alerts_on_an_hour_that_never_went_live(lake_root):
+    """A waiting :06 run hands its hour to the :26 run; if that hour never goes live, the
+    next hour's :06 run fails, once, so the miss still alerts."""
+    before = FIXTURE_END - timedelta(hours=2)
+    ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=7))
+    ops.flush(ctx.lake, [publish_row(before)])  # live before; FIXTURE_END - 1 h never was
+    assert tasks.hourly(ctx, FIXTURE_END, only={"none"}) == 1
+    ctx.cache.clear()
+    ctx.now.now = FIXTURE_END + timedelta(minutes=27)  # the :26 run: no second alert
+    assert tasks.hourly(ctx, FIXTURE_END, only={"none"}) == 0
+    ops.flush(ctx.lake, [publish_row(FIXTURE_END - timedelta(hours=1))])
+    ctx.cache.clear()
+    ctx.now.now = FIXTURE_END + timedelta(minutes=7)
+    assert tasks.hourly(ctx, FIXTURE_END, only={"none"}) == 0
+
+
+def test_no_missed_hour_before_the_pipeline_first_went_live(lake_root):
+    ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=7))
+    assert tasks.hourly(ctx, FIXTURE_END, only={"none"}) == 0
+
+
+def test_a_wait_for_an_hour_not_closed_yet_is_a_failure(lake_root, monkeypatch):
+    import dataclasses
+
+    task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=_upstream_incomplete)
+    monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
+    ctx = make_context(lake_root, now=FIXTURE_END - timedelta(minutes=20))  # --end in the future
+    assert tasks.hourly(ctx, FIXTURE_END) == 1
