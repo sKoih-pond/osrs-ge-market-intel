@@ -1,0 +1,370 @@
+"""The paper record (AT7) and the Execution grade (AT1): every idea scored under its execution
+policy from the 5-minute prices that came after it. Rules: docs/methodology/paper_record.md.
+
+Everything runs in DuckDB over four relations the caller registers on the connection:
+- `ideas`: idea rows of gold/market_snapshot (`is_idea` true),
+- `prices`: silver/prices_5m rows (bucket_start, item_id, avg_high_price, high_volume,
+  avg_low_price, low_volume),
+- `publishes`: one row per hour that went live (snapshot_at, published_at),
+- `not_flippable`: the seed's item ids.
+"""
+
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import duckdb
+import pyarrow as pa
+
+from ge_intel.policies import CASUAL_V1, Policy
+
+SCORER_VERSION = "paper-v1"
+GRADE_VERSION = "exec-grade-v1"
+PUBLISHED_RANK = 100  # the page lists the top 100 ideas
+UNPUBLISHED_START = timedelta(minutes=45)  # an hour that never went live: its AT4 deadline
+TAX_RATE_BP = 200  # ADR-0007, 2% since 29 May 2025; every scored idea is after that
+TAX_CAP = 5_000_000
+GRADE_DAYS = 14
+GRADE_MIN_FILLED = 30
+GRADE_A_CAPTURE = 0.30
+SEED = Path(__file__).parent / "seeds" / "not_flippable.csv"
+
+
+def not_flippable_ids(path: Path = SEED) -> list[int]:
+    with path.open(newline="") as f:
+        return [int(row["item_id"]) for row in csv.DictReader(f)]
+
+
+def _tax(price: str, exempt: str) -> str:
+    return (
+        f"(case when {exempt} then 0 else least(({price} * {TAX_RATE_BP}) // 10000, {TAX_CAP}) end)"
+    )
+
+
+def score_sql(policy: Policy, data_end: datetime) -> str:
+    """One row per scorable idea: its entry, exit and realised GP after tax."""
+    share_bp = round(policy.queue_share * 10_000)
+    entry_h, exit_h = policy.entry_window_hours, policy.exit_horizon_hours
+    end = f"timestamptz '{data_end.isoformat()}'"
+    start_fallback = int(UNPUBLISHED_START.total_seconds())
+    return f"""
+with base as (
+    select
+        i.*,
+        u.published_at,
+        u.published_at is not null and i.idea_rank <= {PUBLISHED_RANK} as published,
+        n.item_id is not null as not_flippable,
+        to_timestamp(ceil(epoch_ms(coalesce(u.published_at,
+            i.snapshot_at + interval {start_fallback} second)) / 300000.0) * 300) as t0
+    from ideas i
+    left join publishes u using (snapshot_at)
+    left join not_flippable n using (item_id)
+    where i.is_idea and i.policy_id = '{policy.id}'
+),
+
+scorable as (
+    select *, t0 + interval {exit_h} hour as horizon
+    from base
+    where t0 + interval {exit_h} hour <= {end}
+),
+
+entry as (  -- buckets where an instant sell met our buy price
+    select
+        s.snapshot_at, s.item_id, p.bucket_start,
+        sum(p.low_volume) over (
+            partition by s.snapshot_at, s.item_id order by p.bucket_start
+            rows between unbounded preceding and current row) as cum_volume
+    from scorable s
+    join prices p
+      on p.item_id = s.item_id
+     and p.bucket_start >= s.t0 and p.bucket_start < s.t0 + interval {entry_h} hour
+    where p.avg_low_price is not null and p.avg_low_price <= s.buy_price
+),
+
+bought as (
+    select
+        s.snapshot_at, s.item_id,
+        least(s.feasible_quantity,
+              (coalesce(max(e.cum_volume), 0) * {share_bp}) // 10000)::bigint as bought_qty
+    from scorable s
+    left join entry e using (snapshot_at, item_id)
+    group by s.snapshot_at, s.item_id, s.feasible_quantity
+),
+
+completed as (
+    select e.snapshot_at, e.item_id, min(e.bucket_start) + interval 5 minute as buy_completed_at
+    from entry e
+    join bought b using (snapshot_at, item_id)
+    where b.bought_qty > 0 and (e.cum_volume * {share_bp}) // 10000 >= b.bought_qty
+    group by 1, 2
+),
+
+held as (
+    select s.*, b.bought_qty, c.buy_completed_at
+    from scorable s
+    join bought b using (snapshot_at, item_id)
+    left join completed c using (snapshot_at, item_id)
+),
+
+target as (  -- instant buys at or above our sell price after the buy completed
+    select h.snapshot_at, h.item_id, sum(p.high_volume) as target_volume
+    from held h
+    join prices p
+      on p.item_id = h.item_id
+     and p.bucket_start >= h.buy_completed_at and p.bucket_start < h.horizon
+    where h.bought_qty > 0 and p.avg_high_price is not null and p.avg_high_price >= h.sell_price
+    group by 1, 2
+),
+
+last_hour as (
+    select h.snapshot_at, h.item_id,
+        floor(sum(p.avg_low_price * p.low_volume) / nullif(sum(p.low_volume), 0))::bigint as vwap
+    from held h
+    join prices p
+      on p.item_id = h.item_id
+     and p.bucket_start >= h.horizon - interval 1 hour and p.bucket_start < h.horizon
+    where h.bought_qty > 0 and p.avg_low_price is not null
+    group by 1, 2
+),
+
+sold as (
+    select h.*,
+        least(h.bought_qty,
+              (coalesce(t.target_volume, 0) * {share_bp}) // 10000)::bigint as sold_qty,
+        l.vwap as horizon_vwap
+    from held h
+    left join target t using (snapshot_at, item_id)
+    left join last_hour l using (snapshot_at, item_id)
+),
+
+fallback as (  -- forced exit with no instant sell in the last hour: the last one before it
+    select s.snapshot_at, s.item_id,
+        floor(arg_max(p.avg_low_price, p.bucket_start))::bigint as last_price
+    from sold s
+    join prices p on p.item_id = s.item_id and p.bucket_start < s.horizon
+    where s.bought_qty > s.sold_qty and s.horizon_vwap is null and p.avg_low_price is not null
+    group by 1, 2
+),
+
+priced as (
+    select s.*,
+        s.bought_qty - s.sold_qty as forced_qty,
+        case when s.bought_qty > s.sold_qty then coalesce(s.horizon_vwap, f.last_price) end
+            as forced_price,
+        case
+            when s.bought_qty <= s.sold_qty then null
+            when s.horizon_vwap is not null then 'horizon_vwap'
+            when f.last_price is not null then 'last_trade'
+            else 'none'
+        end as forced_price_source
+    from sold s
+    left join fallback f using (snapshot_at, item_id)
+),
+
+result as (
+    select *,
+        sold_qty * (sell_price - {_tax("sell_price", "tax_exempt")})
+          + forced_qty * (coalesce(forced_price, 0)
+                          - {_tax("coalesce(forced_price, 0)", "tax_exempt")})
+          - bought_qty * buy_price as realised_gp
+    from priced
+)
+
+select
+    policy_id,
+    '{SCORER_VERSION}' as scorer_version,
+    snapshot_at,
+    cast(snapshot_at as date) as snapshot_date,
+    item_id,
+    name,
+    members,
+    idea_rank,
+    data_grade,
+    published,
+    published_at,
+    not_flippable,
+    t0 as entry_start,
+    horizon,
+    buy_price,
+    sell_price,
+    feasible_quantity,
+    tax_exempt,
+    net_gp as promised_gp,
+    bought_qty,
+    buy_completed_at,
+    sold_qty,
+    forced_qty,
+    forced_price,
+    forced_price_source,
+    cast(realised_gp as bigint) as realised_gp,
+    case when bought_qty = 0 then 'no_fill' when realised_gp > 0 then 'win'
+         when realised_gp < 0 then 'loss' else 'flat' end as outcome
+from result
+order by snapshot_at, item_id
+"""
+
+
+def grade_sql(as_of: datetime, days: int = GRADE_DAYS) -> str:
+    """Each item's Execution grade at `as_of`, from ideas of the `days` before it that were
+    already scored then. Reads a relation `scored` (the output of `score_sql`)."""
+    t = f"timestamptz '{as_of.isoformat()}'"
+    return f"""
+with rec as (
+    select
+        item_id,
+        count(*) as ideas_scored,
+        count(*) filter (where bought_qty > 0) as ideas_filled,
+        count(*) filter (where outcome = 'win') as wins,
+        count(*) filter (where outcome = 'loss') as losses,
+        sum(realised_gp) as realised_gp,
+        sum(promised_gp) as promised_gp
+    from scored
+    where not not_flippable
+      and horizon <= {t}
+      and snapshot_at >= {t} - interval {days} day
+    group by item_id
+)
+select
+    {t} as graded_at,
+    '{GRADE_VERSION}' as grade_version,
+    item_id,
+    ideas_scored,
+    ideas_filled,
+    wins,
+    losses,
+    cast(realised_gp as bigint) as realised_gp,
+    cast(promised_gp as bigint) as promised_gp,
+    round(realised_gp / nullif(promised_gp, 0), 3) as capture,
+    case
+        when ideas_filled < {GRADE_MIN_FILLED} then null
+        when realised_gp <= 0 then 'C'
+        when realised_gp >= {GRADE_A_CAPTURE} * promised_gp then 'A'
+        else 'B'
+    end as execution_grade
+from rec
+order by item_id
+"""
+
+
+def connect_cache(cache: Path) -> duckdb.DuckDBPyConnection:
+    """A connection over a local copy of the four inputs (data/cache, git-ignored)."""
+    con = duckdb.connect()
+    con.sql("set TimeZone = 'UTC'")
+    con.sql(
+        f"create view ideas as select * from read_parquet('{cache}/gold__market_snapshot.parquet')"
+    )
+    con.sql(
+        "create view prices as select bucket_start, item_id, avg_high_price, high_volume, "
+        f"avg_low_price, low_volume from read_parquet('{cache}/silver__prices_5m.parquet')"
+    )
+    con.sql(
+        "create view publishes as select interval_end as snapshot_at, min(finished_at) as "
+        f"published_at from read_parquet('{cache}/ops__task_runs.parquet') "
+        "where task = 'publish' and status = 'success' group by 1"
+    )
+    register_not_flippable(con)
+    return con
+
+
+def connect_tables(
+    ideas: pa.Table, prices: pa.Table, publishes: pa.Table
+) -> duckdb.DuckDBPyConnection:
+    """A connection over in-memory inputs (tests, and the hourly task once it reads the lake)."""
+    con = duckdb.connect()
+    con.sql("set TimeZone = 'UTC'")
+    for name, table in (("ideas", ideas), ("prices", prices), ("publishes", publishes)):
+        con.register(name, table)
+    register_not_flippable(con)
+    return con
+
+
+def register_not_flippable(con: duckdb.DuckDBPyConnection, path: Path = SEED) -> None:
+    ids = pa.table({"item_id": pa.array(not_flippable_ids(path), pa.int32())})
+    con.register("not_flippable", ids)
+
+
+def data_end(con: duckdb.DuckDBPyConnection) -> datetime:
+    """End of the newest ingested bucket."""
+    return con.sql("select max(bucket_start) + interval 5 minute from prices").fetchone()[0]
+
+
+def score(con: duckdb.DuckDBPyConnection, policy: Policy = CASUAL_V1, end: datetime | None = None):
+    return con.sql(score_sql(policy, end or data_end(con)))
+
+
+# --- Manual-trade check (kickoff decision 12): which live ideas to try in game ----------------
+
+PICKS_VERSION = "picks-v1"
+PICK_MIN_FILLED = 100  # a deep record, well past the grade's floor of 30
+PICK_MIN_WIN_SHARE = 0.9  # of filled ideas
+PROBE_BELOW_GP = 50  # 2% of a price under 50 rounds to no tax: one-coin spreads, mass queues
+
+
+def picks_sql(members_slots: int = 4, f2p_slots: int = 2) -> str:
+    """Ideas of the hour in relation `hour_ideas` to try in game, using grades in relation
+    `grades` (the output of `grade_sql`). Probes test the fill assumption where it is weakest
+    (one coin of margin, very large queues); the others need at least two coins of spread."""
+    return f"""
+with cand as (
+    select
+        h.*,
+        g.execution_grade, g.ideas_filled, g.wins, g.losses, g.capture,
+        cast(round(h.net_gp * g.capture) as bigint) as expected_gp,
+        h.buy_price * h.feasible_quantity as total_cost,
+        h.buy_price < {PROBE_BELOW_GP} as probe
+    from hour_ideas h
+    join grades g using (item_id)
+    left join not_flippable n using (item_id)
+    where h.is_idea and n.item_id is null
+      and h.data_grade = 'A' and g.execution_grade = 'A'
+      and g.ideas_filled >= {PICK_MIN_FILLED}
+      and g.wins >= {PICK_MIN_WIN_SHARE} * g.ideas_filled
+      and (h.buy_price < {PROBE_BELOW_GP} or h.sell_price - h.buy_price >= 2)
+),
+ranked as (
+    select *, row_number() over (partition by probe, members order by expected_gp desc, item_id)
+        as slot
+    from cand
+)
+select * from ranked
+where (probe and slot = 1)
+   or (not probe and members and slot <= {members_slots})
+   or (not probe and not members and slot <= {f2p_slots})
+order by probe, members desc, expected_gp desc
+"""
+
+
+# --- Local runs: a read-only copy of the inputs in a git-ignored folder ----------------------
+
+PULL = {  # table -> filter; the cache file is the table name with "/" as "__"
+    "gold/market_snapshot": [("is_idea", "=", True)],
+    "silver/prices_5m": None,
+    "ops/task_runs": None,
+}
+
+
+def pull(cache: Path, root: str, storage_options: dict[str, str] | None) -> dict[str, int]:
+    """Copy the inputs from the lake (read only). About 170 data files and their logs."""
+    import pyarrow.parquet as pq
+    from deltalake import DeltaTable
+
+    cache.mkdir(parents=True, exist_ok=True)
+    rows = {}
+    for name, filters in PULL.items():
+        dt = DeltaTable(f"{root}/{name}", storage_options=storage_options)
+        table = dt.to_pyarrow_table(filters=filters)
+        pq.write_table(table, cache / f"{name.replace('/', '__')}.parquet")
+        rows[name] = table.num_rows
+    return rows
+
+
+def picks(con: duckdb.DuckDBPyConnection, as_of: datetime) -> list[dict]:
+    """The manual-trade sheet for the newest hour in `ideas`, graded at `as_of` from `scored`."""
+    con.sql("create or replace temp table grades as " + grade_sql(as_of))
+    con.sql(
+        "create or replace temp view hour_ideas as select * from ideas "
+        "where snapshot_at = (select max(snapshot_at) from ideas)"
+    )
+    return con.sql(picks_sql()).to_arrow_table().to_pylist()

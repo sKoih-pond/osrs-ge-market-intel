@@ -1,0 +1,43 @@
+# Paper record and Execution grade
+
+**Versions:** scorer `paper-v1`, Execution grade `exec-grade-v1`, under execution policy `casual-v1` (ADR-0008).
+**Status:** in use from 5 December 2026 (first run: `docs/evidence/paper_record.md`).
+
+The paper record answers one question for every idea the screener has produced: had someone followed it under the published execution policy, what would they have made? It is scored from the 5-minute prices that came after the idea, never from the idea's own numbers. Losing ideas are scored like winning ones (AT7).
+
+## What is scored
+
+- **Population:** every idea row (`is_idea`) in `gold/market_snapshot` under `casual-v1`. An idea is **published** when its `idea_rank` is 100 or better and its hour was deployed (a successful `publish` task in `ops/task_runs`). Items on the not-flippable list (`src/ge_intel/seeds/not_flippable.csv`) are scored but flagged, and left out of every summary: their round trip was never possible (ADR-0008 amendment).
+- **Start:** a reader can act only once the hour is live. The entry window opens at `t0`, the first 5-minute bucket that starts at or after the hour's first successful publish. An hour that never published uses its AT4 deadline (45 minutes after the hour closes) instead.
+- **Inputs from the idea row:** buy price `B`, sell price `S`, feasible quantity `Q`, `tax_exempt`, and `net_gp` (what the screener promised).
+
+## The rules (ADR-0008, made exact)
+
+1. **Buy.** A 5-minute bucket in `[t0, t0 + 4 h)` qualifies when its instant-sell average (`avg_low_price`) is at or below `B`. The quantity bought is `min(Q, floor(0.10 x the instant-sell volume of the qualifying buckets))`. The buy is complete at the end of the first qualifying bucket where 10% of the running volume reaches that quantity.
+2. **Sell at the target.** From the end of the buy until `t0 + 24 h`, a bucket qualifies when its instant-buy average (`avg_high_price`) is at or above `S`. The quantity sold at `S` is `min(bought, floor(0.10 x the instant-buy volume of the qualifying buckets))`.
+3. **Forced exit.** Whatever is left is sold at the horizon at the instant-sell VWAP of `[t0 + 23 h, t0 + 24 h)`, rounded down. If nothing traded on that side in that hour, the last instant-sell average before the horizon is used, and the row says so (`forced_price_source`).
+4. **Tax** (ADR-0007) is charged on every sale at its own price: 2%, rounded down, capped at 5M GP an item, none on an exempt item.
+5. **Result:** `realised_gp = sold x (S - tax(S)) + forced x (F - tax(F)) - bought x B`. The outcome is `no_fill` (nothing bought), `win`, `loss` or `flat`.
+
+An idea is scored once `t0 + 24 h` has passed and its buckets are ingested; until then it has no row. Nothing about a scored row changes later.
+
+## Execution grade (`exec-grade-v1`)
+
+Ideas name a price; the Execution grade says whether that kind of idea has held up for that item. It is read from the item's own paper record over the 14 days before the hour, using only ideas already scored at that time:
+
+| Grade | Rule |
+|---|---|
+| A | at least 30 filled ideas, a positive total, and at least 30% of the promised net GP realised |
+| B | at least 30 filled ideas and a positive total, but under 30% realised |
+| C | at least 30 filled ideas and a total at or below zero |
+| not rated | fewer than 30 filled ideas |
+
+The 30% line was one of four candidate rules tried on a first, uncorrected scoring of the same weeks, so it is not fully out of sample; `docs/evidence/paper_record.md` shows how steady the gap between A and C was week by week, which is the evidence. The 30-idea floor is an operating rule.
+
+## Known biases
+
+These come from ADR-0008 and stay until the M4 sensitivity grid and the manual-trade log test them:
+
+- Bucket averages hide each bucket's extremes, so fills at a touch are under-detected.
+- Queue position is unknown. The 10% share is an assumption, and it is weakest where an item trades at a one-coin spread with very large queues (runes, essence, feathers): there the simulator fills almost every idea, and the realised total equals the promise to the coin. Those items need a real trade before their record is believed.
+- Overlapping ideas: the same item can be an idea every hour, so the record sums ideas that one player could not all follow (the buy limit resets every 4 hours, and capital is shared). Totals measure the rule, not a reachable income.
