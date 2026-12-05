@@ -36,9 +36,14 @@ FREE_STORAGE_BYTES = 10 * 10**9
 HALT_FRACTION = 0.5
 STORAGE_HALT_BYTES = 6 * 10**9
 STORAGE_WARN_BYTES = 4 * 10**9  # ADR-0015's year-one budget: warn here, halt at 6 GB
-# How far back the storage reading may come from. Cloudflare reports storage a few times a
-# day; with a 2-day window an empty answer read as 0 GB, so the 6 GB halt could not fire.
-STORAGE_LOOKBACK = timedelta(days=7)
+# The project's bucket, whose storage reading must be present: in 6 of 7 near-zero October
+# 2026 readings only the idle spike bucket's 8 MB came back, and on 17 November 10:27 UTC the
+# lake's newest reading was 0 between 2.347 and 2.348 GB. Each read as about 0 GB, so the
+# 6 GB halt could not fire. Now a bucket's figure is its highest reading over the last day,
+# and a missing reading for the project bucket halts the run (fails closed).
+PROJECT_BUCKET = "ge-intel-lake"
+STORAGE_LOOKBACK = timedelta(days=7)  # how far back the newest reading may be
+STORAGE_MAX_WINDOW = timedelta(days=1)  # a bucket's figure: its highest reading in this span
 WARN_PROJECTED_FRACTION = 0.5
 PROJECTION_MIN_HOURS = 72
 
@@ -96,7 +101,7 @@ class Usage:
     previous_window: tuple[int, int] | None = None
     # Buckets in the storage readings; storage_bytes sums them (the free tier is per account).
     storage_buckets: int = 0
-    # False when no storage reading came back at all: storage_bytes is then unknown, not 0.
+    # False when no storage reading came back for the project's bucket: storage is unknown.
     storage_read: bool = True
 
 
@@ -133,7 +138,8 @@ def evaluate(usage: Usage) -> Verdict:
             reasons.append(f"{name} at {used:,} of {free:,} free ({used / free:.0%})")
     if not usage.storage_read:  # fail closed, as on any unreadable figure (ADR-0015)
         reasons.append(
-            f"no R2 storage reading in the last {STORAGE_LOOKBACK.days} days: storage unknown"
+            f"no R2 storage reading for {PROJECT_BUCKET} in the last {STORAGE_LOOKBACK.days} days: "
+            "storage unknown"
         )
     elif usage.storage_bytes >= STORAGE_HALT_BYTES:
         reasons.append(f"storage at {usage.storage_bytes / 1e9:.2f} GB (halt at 6 GB)")
@@ -256,7 +262,7 @@ QUERY = """query($acct: String!, $start: Time!, $end: Time!, $storageStart: Time
         filter: {datetime_geq: $prevStart, datetime_leq: $prevEnd}) {
       sum { requests } dimensions { actionType bucketName }
     }
-    storage: r2StorageAdaptiveGroups(limit: 100,
+    storage: r2StorageAdaptiveGroups(limit: 1000,
         filter: {datetime_geq: $storageStart, datetime_leq: $end},
         orderBy: [datetime_DESC]) {
       max { payloadSize metadataSize objectCount uploadCount } dimensions { bucketName datetime }
@@ -265,7 +271,17 @@ QUERY = """query($acct: String!, $start: Time!, $end: Time!, $storageStart: Time
 }"""
 
 
-def parse_usage(payload: Mapping, as_of: datetime, bucket: str | None = None) -> Usage:
+def _reading_time(row: Mapping) -> datetime | None:
+    value = row["dimensions"].get("datetime")
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+
+
+def parse_usage(
+    payload: Mapping,
+    as_of: datetime,
+    bucket: str | None = None,
+    project_bucket: str = PROJECT_BUCKET,
+) -> Usage:
     """Turn a GraphQL response into month-to-date usage. Raises if the response has errors."""
     if payload.get("errors"):
         raise RuntimeError(f"analytics query failed: {payload['errors']}")
@@ -284,10 +300,17 @@ def parse_usage(payload: Mapping, as_of: datetime, bucket: str | None = None) ->
     # name `bucket`: until 3 November 2026 it did, so the previous window was counted for
     # whichever bucket came last in the storage rows (an idle second bucket read (0, 0)).
     latest: dict[str, int] = {}
+    newest: dict[str, datetime | None] = {}
     for row in acct["storage"]:
         name = row["dimensions"]["bucketName"]
+        size = row["max"]["payloadSize"] + row["max"]["metadataSize"]
+        at = _reading_time(row)
         if name not in latest:
-            latest[name] = row["max"]["payloadSize"] + row["max"]["metadataSize"]
+            latest[name], newest[name] = size, at
+        elif (
+            at is not None and newest[name] is not None and newest[name] - at <= STORAGE_MAX_WINDOW
+        ):
+            latest[name] = max(latest[name], size)  # a spurious low reading cannot hide the rest
     previous = (
         _window_ops(acct["prev"], bucket) if bucket and acct.get("prev") is not None else None
     )
@@ -298,7 +321,7 @@ def parse_usage(payload: Mapping, as_of: datetime, bucket: str | None = None) ->
         as_of=as_of,
         previous_window=previous,
         storage_buckets=len(latest),
-        storage_read=bool(latest),
+        storage_read=project_bucket in latest,
     )
 
 
