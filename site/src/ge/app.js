@@ -5,7 +5,7 @@ const DATA = "/ge/data/v1/";
 const gp = new Intl.NumberFormat("en-AU");
 const LIMITED_BY = { volume: "market volume", buy_limit: "buy limit", capital: "capital" };
 const GRADE_LABEL = { A: "sound", B: "usable with care", C: "withheld" };
-const EXEC_LABEL = { A: "held up", B: "held up in part", C: "lost money" };
+const EXEC_LABEL = { A: "held up on paper", B: "held up in part on paper", C: "lost money on paper" };
 
 function utc(iso, withDate = true) {
   if (!iso) return "unknown";
@@ -89,10 +89,11 @@ function execution(idea, meta) {
       ` No scored ideas for this item in the ${meta.window_days} days to ${utc(meta.graded_at)}.`);
   }
   const g = idea.execution_grade;
+  const n = (count, word) => `${gp.format(count)} ${word}${count === 1 ? "" : "s"}`;
+  const kept = rec.share_kept_percent === null ? "nothing was promised" : `${rec.share_kept_percent}% of the promised net GP kept`;
   const record =
-    `${gp.format(rec.ideas_filled)} filled ideas in the ${meta.window_days} days to ${utc(meta.graded_at)}: ` +
-    `${gp.format(rec.wins)} won, ${gp.format(rec.losses)} lost, ` +
-    `${rec.share_kept_percent === null ? "no" : `${rec.share_kept_percent}%`} of the promised net GP kept.`;
+    `${n(rec.ideas_scored, "idea")} scored in the ${meta.window_days} days to ${utc(meta.graded_at)}: ` +
+    `${gp.format(rec.ideas_filled)} bought something, ${gp.format(rec.wins)} won, ${gp.format(rec.losses)} lost; ${kept}.`;
   if (!g) {
     return el("p", { class: "grade" }, link("Execution –", "Execution grade: not rated yet", "grade-none"),
       ` Not rated yet (needs ${meta.min_filled_ideas} filled ideas). ${record}`);

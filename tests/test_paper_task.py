@@ -216,3 +216,8 @@ def test_an_hourly_run_finds_hours_from_the_run_log_and_a_backfill_from_the_mart
     assert run(ctx, H + timedelta(hours=25))["hours_scored"] == 0
     ctx.cache.clear()
     assert paper.score_paper(ctx, H, H + timedelta(hours=25))["hours_scored"] == 1
+
+
+def test_before_the_record_exists_the_grade_is_unavailable(tmp_path):
+    ctx = make_context(tmp_path / "lake")
+    assert paper.grades_for(ctx.lake, H) is None

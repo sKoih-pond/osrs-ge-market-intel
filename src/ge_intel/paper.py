@@ -539,8 +539,9 @@ def score_paper(ctx, start: datetime, end: datetime) -> dict:
     }
 
 
-def grades_for(lake, as_of: datetime) -> dict[int, dict]:
-    """Each item's Execution grade at `as_of`, from the record already in the lake."""
+def grades_for(lake, as_of: datetime) -> dict[int, dict] | None:
+    """Each item's Execution grade at `as_of`, from the record already in the lake; None while
+    the record does not exist yet, so the page says the grade is unavailable."""
     record = lake.read(
         RECORD,
         columns=[
@@ -556,7 +557,7 @@ def grades_for(lake, as_of: datetime) -> dict[int, dict]:
         filters=[("snapshot_date", ">=", (as_of - timedelta(days=GRADE_DAYS + 1)).date())],
     )
     if record is None:
-        return {}
+        return None
     con = duckdb.connect()
     con.sql("set TimeZone = 'UTC'")
     con.register("scored", record)

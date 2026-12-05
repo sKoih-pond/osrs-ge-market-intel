@@ -83,7 +83,8 @@ def snapshot_document(
     execution: dict[int, dict] | None = None,
 ) -> dict:
     """`execution`: each item's Execution grade at `end` (`paper.grades_for`); None when the record
-    could not be read, so the page says the grade is unavailable rather than "not rated"."""
+    could not be read or does not exist yet, so the page says the grade is unavailable rather
+    than "not rated"."""
     ideas = sorted((r for r in rows if r["is_idea"]), key=lambda r: r["idea_rank"])
     grades = [r["data_grade"] for r in rows]
     exempt_count = sum(1 for _ in (SEEDS / "tax_exemptions.csv").open()) - 1

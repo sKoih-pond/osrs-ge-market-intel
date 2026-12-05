@@ -7,7 +7,7 @@ The dashboard reads two files, published hourly as Workers static assets beside 
 | Screener snapshot | `https://kohstack.tech/ge/data/v1/snapshot.json` | `contracts/v1/snapshot.schema.json` (published at `/ge/data/v1/schema/`) |
 | Pipeline status | `https://kohstack.tech/ge/data/v1/status.json` | `contracts/v1/status.schema.json` |
 
-Version 1.1.0 since 5 December 2026 (the Execution grade, optional fields). Conventions: prices and amounts are whole GP (integers); times are UTC, ISO 8601 with a `Z`; `contract_version` follows semantic versioning, and a `1.x` change only adds optional fields. Removing or renaming a field means `v2/` alongside `v1/`.
+Version 1.1.0 since 5 December 2026 (the Execution grade, optional fields). Validate a document against the schema published beside it (`/ge/data/v1/schema/`), which always matches its `contract_version`: the schemas reject unknown fields, so a 1.1.0 document fails the 1.0.0 schema although every field it adds is optional. Conventions: prices and amounts are whole GP (integers); times are UTC, ISO 8601 with a `Z`; `contract_version` follows semantic versioning, and a `1.x` change only adds optional fields. Removing or renaming a field means `v2/` alongside `v1/`.
 
 ## `snapshot.json`
 
