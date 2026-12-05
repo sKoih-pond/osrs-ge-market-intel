@@ -595,6 +595,49 @@ def grades_for(lake, as_of: datetime) -> dict[int, dict] | None:
             ("scorer_version", "=", SCORER_VERSION),
         ],
     )
+    return grades_from(record, as_of)
+
+
+# --- The methodology page's data (AT7): the published record, by week and idea by idea -------
+
+PAGE_COLUMNS = [
+    "snapshot_at",
+    "snapshot_date",
+    "item_id",
+    "name",
+    "idea_rank",
+    "published",
+    "not_flippable",
+    "entry_start",
+    "horizon",
+    "buy_price",
+    "sell_price",
+    "feasible_quantity",
+    "promised_gp",
+    "bought_qty",
+    "buy_completed_at",
+    "sold_qty",
+    "forced_qty",
+    "forced_price",
+    "forced_price_source",
+    "realised_gp",
+    "outcome",
+    "tax_exempt",
+]
+
+
+def read_published(lake):
+    """The published ideas' rows of the whole record, for the methodology page. Reads every
+    file of the table each hour, about 1% of the Class B free tier at 47 days of record and
+    growing with it; a weekly summary table replaces this read before 2% (ADR-0022)."""
+    return lake.read(
+        RECORD,
+        columns=PAGE_COLUMNS,
+        filters=[("published", "=", True), ("scorer_version", "=", SCORER_VERSION)],
+    )
+
+
+def grades_from(record: pa.Table | None, as_of: datetime) -> dict[int, dict] | None:
     if record is None:
         return None
     con = duckdb.connect()
@@ -602,3 +645,90 @@ def grades_for(lake, as_of: datetime) -> dict[int, dict] | None:
     con.register("scored", record)
     rows = con.sql(grade_sql(as_of)).to_arrow_table().to_pylist()
     return {r["item_id"]: r for r in rows}
+
+
+def _iso(value) -> str | None:
+    return None if value is None else iso(value)
+
+
+def record_documents(
+    record: pa.Table | None, as_of: datetime, *, available: bool = True
+) -> tuple[dict, dict[str, dict]]:
+    """`paper.json` (totals and weeks of the published record) and one document for every UTC
+    day with scored published ideas, keyed by date, so any published idea can be traced (AT7).
+    A closed day's document never changes, so a deploy uploads only the newest day's file."""
+    summary = {
+        "available": available,
+        "scorer_version": SCORER_VERSION,
+        "policy": CASUAL_V1.id,
+        "graded_at": iso(as_of),
+        "first_hour": None,
+        "last_hour": None,
+        "totals": None,
+        "weeks": [],
+        "days": [],
+    }
+    if record is None or record.num_rows == 0:
+        return summary, {}
+    con = duckdb.connect()
+    con.sql("set TimeZone = 'UTC'")
+    con.register("rec", record)
+    con.sql(
+        "create temp view pub as select * from rec "
+        f"where published and not not_flippable and horizon <= timestamptz '{as_of.isoformat()}'"
+    )
+    figures = """
+        count(*) as ideas,
+        count(*) filter (where bought_qty > 0) as filled,
+        count(*) filter (where outcome = 'win') as wins,
+        count(*) filter (where outcome = 'loss') as losses,
+        count(*) filter (where outcome = 'flat') as flat,
+        count(*) filter (where outcome = 'no_fill') as no_fill,
+        cast(sum(realised_gp) as bigint) as realised_gp,
+        cast(sum(promised_gp) as bigint) as promised_gp,
+        cast(median(realised_gp) filter (where bought_qty > 0) as bigint) as median_filled_gp,
+        round(100 * sum(realised_gp) / nullif(sum(promised_gp), 0), 1) as share_kept_percent
+    """
+    totals = con.sql(f"select min(snapshot_at), max(snapshot_at), {figures} from pub").fetchone()
+    if not totals[2]:
+        return summary, {}
+    keys = [
+        "ideas",
+        "filled",
+        "wins",
+        "losses",
+        "flat",
+        "no_fill",
+        "realised_gp",
+        "promised_gp",
+        "median_filled_gp",
+        "share_kept_percent",
+    ]
+    summary["first_hour"], summary["last_hour"] = _iso(totals[0]), _iso(totals[1])
+    summary["totals"] = dict(zip(keys, totals[2:], strict=True))
+    weeks = con.sql(
+        f"select date_trunc('week', snapshot_at) as week_start, {figures} "
+        "from pub group by 1 order by 1"
+    ).fetchall()
+    summary["weeks"] = [
+        {"week_start": iso(w[0]), **dict(zip(keys, w[1:], strict=True))} for w in weeks
+    ]
+    rows = (
+        con.sql(
+            """select snapshot_at, idea_rank as rank, item_id, name, buy_price, sell_price,
+            tax_exempt, feasible_quantity, promised_gp, entry_start, bought_qty, buy_completed_at,
+            sold_qty, forced_qty, forced_price, forced_price_source, realised_gp, outcome
+        from pub order by snapshot_at, idea_rank"""
+        )
+        .to_arrow_table()
+        .to_pylist()
+    )
+    days: dict[str, dict] = {}
+    for r in rows:
+        key = r["snapshot_at"].date().isoformat()
+        for k in ("snapshot_at", "entry_start", "buy_completed_at"):
+            r[k] = _iso(r[k])
+        days.setdefault(key, {"date": key, "scorer_version": SCORER_VERSION, "ideas": []})
+        days[key]["ideas"].append(r)
+    summary["days"] = sorted(days)
+    return summary, days

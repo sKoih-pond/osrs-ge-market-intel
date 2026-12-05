@@ -148,3 +148,13 @@ def test_tables_stay_on_the_s1_protocol_baseline(run):
         protocol = run["ctx"].lake.table(name).protocol()
         assert (protocol.min_reader_version, protocol.min_writer_version) == (1, 2), name
         assert not protocol.reader_features and not protocol.writer_features, name
+
+
+def test_the_paper_record_page_data_ships_with_the_site(run):
+    data = run["dist"] / "ge" / "data" / "v1"
+    doc = json.loads((data / "paper.json").read_text())
+    publish.validate("paper", doc)
+    # The fixture lake has no idea whose 24 hours are over, so nothing is scored yet.
+    assert doc["available"] is True and doc["totals"] is None and doc["days"] == []
+    assert (data / "schema" / "paper.schema.json").exists()
+    assert (run["dist"] / "ge" / "methodology" / "index.html").exists()
