@@ -35,6 +35,10 @@ FREE_STORAGE_BYTES = 10 * 10**9
 
 HALT_FRACTION = 0.5
 STORAGE_HALT_BYTES = 6 * 10**9
+STORAGE_WARN_BYTES = 4 * 10**9  # ADR-0015's year-one budget: warn here, halt at 6 GB
+# How far back the storage reading may come from. Cloudflare reports storage a few times a
+# day; with a 2-day window an empty answer read as 0 GB, so the 6 GB halt could not fire.
+STORAGE_LOOKBACK = timedelta(days=7)
 WARN_PROJECTED_FRACTION = 0.5
 PROJECTION_MIN_HOURS = 72
 
@@ -92,6 +96,8 @@ class Usage:
     previous_window: tuple[int, int] | None = None
     # Buckets in the storage readings; storage_bytes sums them (the free tier is per account).
     storage_buckets: int = 0
+    # False when no storage reading came back at all: storage_bytes is then unknown, not 0.
+    storage_read: bool = True
 
 
 @dataclass(frozen=True)
@@ -125,8 +131,14 @@ def evaluate(usage: Usage) -> Verdict:
     ):
         if used >= free * HALT_FRACTION:
             reasons.append(f"{name} at {used:,} of {free:,} free ({used / free:.0%})")
-    if usage.storage_bytes >= STORAGE_HALT_BYTES:
+    if not usage.storage_read:  # fail closed, as on any unreadable figure (ADR-0015)
+        reasons.append(
+            f"no R2 storage reading in the last {STORAGE_LOOKBACK.days} days: storage unknown"
+        )
+    elif usage.storage_bytes >= STORAGE_HALT_BYTES:
         reasons.append(f"storage at {usage.storage_bytes / 1e9:.2f} GB (halt at 6 GB)")
+    elif usage.storage_bytes >= STORAGE_WARN_BYTES:
+        warnings.append(f"storage at {usage.storage_bytes / 1e9:.2f} GB (warning from 4 GB)")
 
     start = month_start(usage.as_of)
     elapsed_h = (usage.as_of - start) / timedelta(hours=1)
@@ -286,6 +298,7 @@ def parse_usage(payload: Mapping, as_of: datetime, bucket: str | None = None) ->
         as_of=as_of,
         previous_window=previous,
         storage_buckets=len(latest),
+        storage_read=bool(latest),
     )
 
 
@@ -316,7 +329,7 @@ def fetch_usage(
         "acct": account_id,
         "start": month_start(now).isoformat(),
         "end": now.isoformat(),
-        "storageStart": (now - timedelta(days=2)).isoformat(),
+        "storageStart": (now - STORAGE_LOOKBACK).isoformat(),
         "prevStart": prev_start.isoformat(),
         "prevEnd": prev_end.isoformat(),
     }

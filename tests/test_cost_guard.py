@@ -224,3 +224,38 @@ def test_previous_window_counts_the_project_bucket_whatever_bucket_storage_lists
     u = cg.parse_usage(payload, as_of=LATER, bucket="ge-intel-lake")
     assert u.previous_window == (71, 1_245)
     assert (u.storage_bytes, u.storage_buckets) == (2_010, 2)
+
+
+def test_no_storage_reading_halts_instead_of_reading_zero():
+    """Empty storage rows used to read as 0 GB, so the 6 GB halt could not fire."""
+    u = cg.parse_usage(_payload([], []), as_of=MID_MONTH)
+    assert u.storage_read is False and u.storage_bytes == 0
+    v = cg.evaluate(u)
+    assert not v.allowed and "storage unknown" in v.reasons[0]
+
+
+def test_storage_warns_from_4_gb_and_halts_at_6():
+    assert cg.evaluate(usage(gb=3.99)).warnings == ()
+    v = cg.evaluate(usage(gb=4.0))
+    assert v.allowed and v.warnings == ("storage at 4.00 GB (warning from 4 GB)",)
+    assert not cg.evaluate(usage(gb=6.0)).allowed
+
+
+def test_the_storage_reading_may_come_from_the_last_7_days():
+    seen = {}
+
+    def post(url, body, headers):
+        seen.update(body["variables"])
+        return _payload(
+            [],
+            [
+                {
+                    "dimensions": {"bucketName": "ge-intel-lake", "datetime": "x"},
+                    "max": {"payloadSize": 10, "metadataSize": 1},
+                }
+            ],
+        )
+
+    u = cg.fetch_usage("acct", "token", now=MID_MONTH, post_json=post)
+    assert seen["storageStart"] == (MID_MONTH - timedelta(days=7)).isoformat()
+    assert u.storage_read and u.storage_bytes == 11
