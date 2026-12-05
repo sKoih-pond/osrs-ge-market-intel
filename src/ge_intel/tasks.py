@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from ge_intel import ingest, maintain, ops, paper, publish, wiki
-from ge_intel.build import build_snapshot, refuse_old_rebuild
+from ge_intel.build import UpstreamIncomplete, build_snapshot, refuse_old_rebuild
 from ge_intel.ingest import Context
 from ge_intel.timegrid import DAY, HOUR, floor, iso
 
@@ -34,6 +34,11 @@ LIVE_GAP_WINDOW = timedelta(days=7)
 # maintenance (26 October 2026) needed about 12 minutes and was killed that way. Work left over
 # continues in the next run; `compact_daily` keeps the slowest step to about a minute.
 RUN_BUDGET = timedelta(minutes=7)
+# The :06 run can find the hour's last 5-minute bucket not published yet (six times since go-live,
+# three on 24 November 2026), and the :26 run then publishes well inside the 45-minute deadline.
+# Within this long of the hour's end, that wait ends the run as `waiting`, exit 0, so it does
+# not alert; later, it is a failure as before.
+FIRST_SLOT_GRACE = timedelta(minutes=20)
 
 
 @dataclass(frozen=True)
@@ -177,6 +182,23 @@ def interval_for(ctx: Context, task: Task, end_hour: datetime) -> tuple[datetime
     raise ValueError(task.cadence)
 
 
+def first_slot(ctx: Context, end_hour: datetime) -> bool:
+    """The run is in its hour's first slot: up to `FIRST_SLOT_GRACE` after the hour closed (never
+    before it, as a dispatch with `end` set to an hour not closed yet would be)."""
+    return timedelta(0) <= ctx.now() - end_hour < FIRST_SLOT_GRACE
+
+
+def missed_previous_hour(ctx: Context, end_hour: datetime) -> datetime | None:
+    """The hour before `end_hour` if it never went live although an earlier hour did."""
+    previous = end_hour - HOUR
+    published = ops.first_publish_times(
+        [r for r in ops.runs(ctx.lake, ctx.cache) if r["task"] == "publish"]
+    )
+    if previous in published or not any(h < previous for h in published):
+        return None
+    return previous
+
+
 def hourly(
     ctx: Context,
     end_hour: datetime,
@@ -197,7 +219,7 @@ def hourly(
     rows: list[dict] = []
     started = datetime.now(UTC)
     ctx.deadline = started + budget
-    outcome, failed_task, deferred = "success", None, []
+    outcome, failed_task, deferred, missed = "success", None, [], None
     try:
         for name, task in REGISTRY.items():
             if only and name not in only:
@@ -208,10 +230,24 @@ def hourly(
             start, end = interval_for(ctx, task, end_hour)
             try:
                 run_task(ctx, name, start, end, force=force, rows=rows, newest=newest)
+            except UpstreamIncomplete as exc:
+                if first_slot(ctx, end_hour):
+                    log("upstream_waiting", task=name, reason=str(exc), retry="the :26 run")
+                    outcome, failed_task = "waiting", name
+                else:
+                    traceback.print_exc()
+                    outcome, failed_task = "failed", name
+                break
             except Exception:
                 traceback.print_exc()
                 outcome, failed_task = "failed", name
                 break
+        # The alert a waiting run hands on: if the hour before never went live, say so once,
+        # in this hour's first slot, whatever the reason (AT4).
+        missed = missed_previous_hour(ctx, end_hour) if first_slot(ctx, end_hour) else None
+        if missed is not None and outcome != "failed":
+            log("missed_hour", hour=iso(missed), reason="never published; its deadline passed")
+            outcome = "failed"
     finally:
         if deferred:
             log("tasks_deferred", tasks=deferred, reason="run time budget")
@@ -228,6 +264,7 @@ def hourly(
                     "status": outcome,
                     "detail": {
                         "failed_task": failed_task,
+                        "missed_hour": iso(missed) if missed else None,
                         "deferred": deferred,
                         "commits": ctx.lake.commits,
                     },
@@ -237,4 +274,4 @@ def hourly(
             )
             ops.flush(ctx.lake, rows)
         log("run_finished", outcome=outcome, end=iso(end_hour), failed_task=failed_task)
-    return 0 if outcome == "success" else 1
+    return 0 if outcome in ("success", "waiting") else 1
