@@ -40,7 +40,25 @@ con.sql("""with x as (select item_id, count(*) n, sum(realised_gp) r from t wher
 print("Grade A by week")
 con.sql("""select date_trunc('week', snapshot_at) wk, count(*) ideas, round(count(*) filter (where outcome='win') / count(*) filter (where bought_qty>0),3) wr,
   sum(realised_gp) realised, round(sum(realised_gp)/sum(promised_gp),3) capture from t where eg='A' group by 1 order by 1""").show()
-print("Grade A one-tick share: items under 50 GP buy price")
-con.sql("""select buy_price < 50 cheap, count(*) ideas, count(distinct item_id) items, sum(realised_gp) realised, round(sum(realised_gp)/sum(promised_gp),3) capture,
-   round(count(*) filter (where outcome='win') / count(*) filter (where bought_qty>0),3) wr from t where eg='A' group by 1""").show()
+print("Grade A by week: one-coin ideas (sell one coin above buy) and the rest")
+con.sql("""select date_trunc('week', snapshot_at) wk, sell_price - buy_price = 1 as one_coin, count(*) ideas,
+  round(count(*) filter (where outcome='win') / count(*) filter (where bought_qty>0), 3) wr,
+  sum(realised_gp) realised, round(sum(realised_gp)/sum(promised_gp), 3) capture
+  from t where eg='A' group by all order by 1, 2""").show(max_rows=20)
+print("Grade A over the period: one-coin and the rest")
+con.sql("""select sell_price - buy_price = 1 as one_coin, count(*) ideas, count(distinct item_id) items,
+  sum(realised_gp) realised, round(sum(realised_gp)/sum(promised_gp), 3) capture,
+  round(count(*) filter (where outcome='win') / count(*) filter (where bought_qty>0), 3) wr
+  from t where eg='A' group by 1 order by 1""").show()
+if "--hourly" in sys.argv:  # every idea graded at its own hour, as the page grades it
+    hours = [r[0] for r in con.sql("select distinct snapshot_at from t order by 1").fetchall()]
+    con.sql("create table gh as " + " union all ".join(
+        f"select * from ({paper.grade_sql(h)})" for h in hours[:1]))
+    for h in hours[1:]:
+        con.sql(f"insert into gh select * from ({paper.grade_sql(h)})")
+    print("Graded hourly instead of daily, every idea")
+    con.sql("""select coalesce(g.execution_grade, 'unrated') eg, count(*) ideas,
+      round(sum(s.realised_gp)/sum(s.promised_gp), 3) capture
+      from t s left join gh g on g.item_id = s.item_id and g.graded_at = s.snapshot_at
+      group by 1 order by 1""").show()
 con.sql(f"copy grades to '{cache}/grades_daily.parquet'")

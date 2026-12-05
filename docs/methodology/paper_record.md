@@ -15,7 +15,7 @@ The paper record answers one question for every idea the screener has produced: 
 
 1. **Buy.** A 5-minute bucket in `[t0, t0 + 4 h)` qualifies when its instant-sell average (`avg_low_price`) is at or below `B`. The quantity bought is `min(Q, floor(0.10 x the instant-sell volume of the qualifying buckets))`. The buy is complete at the end of the first qualifying bucket where 10% of the running volume reaches that quantity.
 2. **Sell at the target.** From the end of the buy until `t0 + 24 h`, a bucket qualifies when its instant-buy average (`avg_high_price`) is at or above `S`. The quantity sold at `S` is `min(bought, floor(0.10 x the instant-buy volume of the qualifying buckets))`.
-3. **Forced exit.** Whatever is left is sold at the horizon at the instant-sell VWAP of `[t0 + 23 h, t0 + 24 h)`, rounded down. If nothing traded on that side in that hour, the last instant-sell average before the horizon is used, and the row says so (`forced_price_source`).
+3. **Forced exit.** Whatever is left is sold at the horizon at the instant-sell VWAP of `[t0 + 23 h, t0 + 24 h)`, rounded down (summed exactly, so the result does not depend on row order). If nothing traded on that side in that hour, the last instant-sell average before the horizon is used, and the row says so (`forced_price_source`).
 4. **Tax** (ADR-0007) is charged on every sale at its own price: 2%, rounded down, capped at 5M GP an item, none on an exempt item.
 5. **Result:** `realised_gp = sold x (S - tax(S)) + forced x (F - tax(F)) - bought x B`. The outcome is `no_fill` (nothing bought), `win`, `loss` or `flat`.
 
@@ -34,10 +34,19 @@ Ideas name a price; the Execution grade says whether that kind of idea has held 
 
 The 30% line was one of four candidate rules tried on a first, uncorrected scoring of the same weeks, so it is not fully out of sample; `docs/evidence/paper_record.md` shows how steady the gap between A and C was week by week, which is the evidence. The 30-idea floor is an operating rule.
 
+## The manual-trade sheet (`picks-v1`)
+
+Kickoff decision 12's manual-trade log needs ideas to try in game. `ge-intel paper picks` lists them from one hour of ideas, each item graded at that hour as the page grades it, so the same data always gives the same sheet:
+
+- Data grade A and Execution grade A that hour, at least 100 filled ideas in the item's 14-day record, and at least 90% of them won. Items on the not-flippable list never appear.
+- **Probes:** one-coin ideas (sell one coin above buy), at most one members and one free-to-play. They test the 10% queue assumption where it is weakest.
+- **The rest** need at least two coins of spread: up to four members and two free-to-play, ranked by `net_gp` times the item's share of promise kept.
+- The command refuses an hour more than 2 hours old: prices move, and an old sheet is not one to trade on.
+
 ## Known biases
 
 These come from ADR-0008 and stay until the M4 sensitivity grid and the manual-trade log test them:
 
 - Bucket averages hide each bucket's extremes, so fills at a touch are under-detected.
-- Queue position is unknown. The 10% share is an assumption, and it is weakest where an item trades at a one-coin spread with very large queues (runes, essence, feathers): there the simulator fills almost every idea, and the realised total equals the promise to the coin. Those items need a real trade before their record is believed.
+- Queue position is unknown. The 10% share is an assumption, and it is weakest on one-coin ideas, where the sell price is one coin above the buy and very large queues wait at both prices (runes, essence, feathers, logs). There the simulator buys something for 99% of ideas, and 60% realise exactly what they promised (91% of the promise kept overall, against a 78% loss for every other idea). Those items need a real trade before their record is believed.
 - Overlapping ideas: the same item can be an idea every hour, so the record sums ideas that one player could not all follow (the buy limit resets every 4 hours, and capital is shared). Totals measure the rule, not a reachable income.

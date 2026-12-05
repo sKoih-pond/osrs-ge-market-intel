@@ -21,7 +21,7 @@ import json
 import os
 import sys
 import traceback
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ge_intel import (
@@ -178,6 +178,9 @@ def run_history(
     return 0
 
 
+PICKS_MAX_AGE = timedelta(hours=2)  # the page's own staleness limit (AT3)
+
+
 def run_paper(step: str, cache: Path) -> int:
     """Local and read only: nothing here writes to the lake or publishes."""
     if step == "pull":
@@ -194,6 +197,13 @@ def run_paper(step: str, cache: Path) -> int:
         tasks.log("paper", step=step, rows=paper.pull(cache, root, options))
         exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
         return 0
+    needed = [f"{name.replace('/', '__')}.parquet" for name in paper.PULL]
+    if step == "picks":
+        needed.append("paper_scored.parquet")
+    missing = [n for n in needed if not (cache / n).exists()]
+    if missing:
+        tasks.log("paper", step=step, ready=False, missing=missing, hint="run pull, then score")
+        return 4
     con = paper.connect_cache(cache)
     if step == "score":
         end = paper.data_end(con)
@@ -205,7 +215,12 @@ def run_paper(step: str, cache: Path) -> int:
         tasks.log("paper", step=step, data_end=iso(end), scored=summary[0], published=summary[1])
         return 0
     con.sql(f"create view scored as select * from read_parquet('{cache}/paper_scored.parquet')")
-    rows = paper.picks(con, datetime.now(UTC))
+    hour = paper.newest_hour(con)
+    age = datetime.now(UTC) - hour
+    if age > PICKS_MAX_AGE:  # prices move: a sheet from an old hour is not one to trade on
+        tasks.log("paper", step=step, ready=False, hour=iso(hour), hint="pull and score again")
+        return 4
+    rows = paper.picks(con, hour)
     keep = (
         "snapshot_at item_id name members probe buy_price sell_price net_margin feasible_quantity "
         "total_cost net_gp expected_gp ideas_filled wins losses capture"

@@ -56,8 +56,8 @@ with base as (
         u.published_at,
         u.published_at is not null and i.idea_rank <= {PUBLISHED_RANK} as published,
         n.item_id is not null as not_flippable,
-        to_timestamp(ceil(epoch_ms(coalesce(u.published_at,
-            i.snapshot_at + interval {start_fallback} second)) / 300000.0) * 300) as t0
+        to_timestamp(ceil(epoch_us(coalesce(u.published_at,
+            i.snapshot_at + interval {start_fallback} second)) / 300000000.0) * 300) as t0
     from ideas i
     left join publishes u using (snapshot_at)
     left join not_flippable n using (item_id)
@@ -120,7 +120,9 @@ target as (  -- instant buys at or above our sell price after the buy completed
 
 last_hour as (
     select h.snapshot_at, h.item_id,
-        floor(sum(p.avg_low_price * p.low_volume) / nullif(sum(p.low_volume), 0))::bigint as vwap
+        -- An exact sum first: a float sum depends on row order, which moved some floors by 1 GP.
+        floor(cast(sum(cast(p.avg_low_price as decimal(38, 6)) * p.low_volume) as double)
+              / nullif(sum(p.low_volume), 0))::bigint as vwap
     from held h
     join prices p
       on p.item_id = h.item_id
@@ -299,13 +301,13 @@ def score(con: duckdb.DuckDBPyConnection, policy: Policy = CASUAL_V1, end: datet
 PICKS_VERSION = "picks-v1"
 PICK_MIN_FILLED = 100  # a deep record, well past the grade's floor of 30
 PICK_MIN_WIN_SHARE = 0.9  # of filled ideas
-PROBE_BELOW_GP = 50  # 2% of a price under 50 rounds to no tax: one-coin spreads, mass queues
 
 
 def picks_sql(members_slots: int = 4, f2p_slots: int = 2) -> str:
     """Ideas of the hour in relation `hour_ideas` to try in game, using grades in relation
-    `grades` (the output of `grade_sql`). Probes test the fill assumption where it is weakest
-    (one coin of margin, very large queues); the others need at least two coins of spread."""
+    `grades` (the output of `grade_sql`). Probes are one-coin ideas (a sell price one coin above
+    the buy price, possible only where the sale pays no tax): they test the fill assumption
+    where it is weakest, against very large queues. The others need at least two coins."""
     return f"""
 with cand as (
     select
@@ -313,7 +315,7 @@ with cand as (
         g.execution_grade, g.ideas_filled, g.wins, g.losses, g.capture,
         cast(round(h.net_gp * g.capture) as bigint) as expected_gp,
         h.buy_price * h.feasible_quantity as total_cost,
-        h.buy_price < {PROBE_BELOW_GP} as probe
+        h.sell_price - h.buy_price = 1 as probe
     from hour_ideas h
     join grades g using (item_id)
     left join not_flippable n using (item_id)
@@ -321,7 +323,6 @@ with cand as (
       and h.data_grade = 'A' and g.execution_grade = 'A'
       and g.ideas_filled >= {PICK_MIN_FILLED}
       and g.wins >= {PICK_MIN_WIN_SHARE} * g.ideas_filled
-      and (h.buy_price < {PROBE_BELOW_GP} or h.sell_price - h.buy_price >= 2)
 ),
 ranked as (
     select *, row_number() over (partition by probe, members order by expected_gp desc, item_id)
@@ -360,11 +361,18 @@ def pull(cache: Path, root: str, storage_options: dict[str, str] | None) -> dict
     return rows
 
 
-def picks(con: duckdb.DuckDBPyConnection, as_of: datetime) -> list[dict]:
-    """The manual-trade sheet for the newest hour in `ideas`, graded at `as_of` from `scored`."""
-    con.sql("create or replace temp table grades as " + grade_sql(as_of))
+def newest_hour(con: duckdb.DuckDBPyConnection) -> datetime:
+    return con.sql("select max(snapshot_at) from ideas").fetchone()[0]
+
+
+def picks(con: duckdb.DuckDBPyConnection, hour: datetime | None = None) -> list[dict]:
+    """The manual-trade sheet for one hour of `ideas` (the newest by default), each item graded
+    at that hour from `scored`, as the page grades it (`grades_for`): the same inputs always
+    give the same sheet, whenever it is run."""
+    hour = hour or newest_hour(con)
+    con.sql("create or replace temp table grades as " + grade_sql(hour))
     con.sql(
         "create or replace temp view hour_ideas as select * from ideas "
-        "where snapshot_at = (select max(snapshot_at) from ideas)"
+        f"where snapshot_at = timestamptz '{hour.isoformat()}'"
     )
     return con.sql(picks_sql()).to_arrow_table().to_pylist()
