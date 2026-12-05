@@ -35,7 +35,7 @@
     </section>
     <section aria-labelledby="trace-h">
       <h2 id="trace-h">Trace an idea</h2>
-      <p class="note">Pick an hour to see each idea it published and what happened to it. The last 7 days with scored ideas are here; an idea is scored once its 24 hours are over. A rank missing from an hour was an item that cannot be re-sold as bought (the Old school bond, until 4 December), which the record leaves out.</p>
+      <p class="note">Pick an hour to see each idea it published and what happened to it. Every day with scored ideas is here; an idea is scored once its 24 hours are over. A rank missing from an hour was an item that cannot be re-sold as bought (the Old school bond, until 4 December), which the record leaves out.</p>
       <form id="pick" class="pick">
         <label for="day">Day (UTC)</label>
         <select id="day" name="day"></select>
@@ -44,18 +44,35 @@
       </form>
       <div class="scroll" tabindex="0" role="region" aria-labelledby="trace-h">
         <table id="trace">
-          <thead><tr><th scope="col">Rank</th><th scope="col">Item</th><th scope="col">Buy at</th><th scope="col">Sell at</th><th scope="col">Quantity</th><th scope="col">Bought</th><th scope="col">Sold at target</th><th scope="col">Sold at 24 h</th><th scope="col">Result</th><th scope="col">Promised</th></tr></thead>
+          <thead><tr><th scope="col">Rank</th><th scope="col">Item</th><th scope="col">Buy at</th><th scope="col">Sell at</th><th scope="col">Tax</th><th scope="col">Quantity</th><th scope="col">Bought</th><th scope="col">Sold at target</th><th scope="col">Sold at 24 h</th><th scope="col">Result</th><th scope="col">Promised</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
+    </section>
+    <section aria-labelledby="terms-h">
+      <h2 id="terms-h">What the figures mean</h2>
+      <dl class="defs">
+        <dt id="def-f-ideas">Ideas scored</dt>
+        <dd>Published ideas (the top 100 of an hour that went live) whose 24 hours are over.</dd>
+        <dt id="def-f-bought">Bought anything</dt>
+        <dd>Ideas whose buy offer filled at least partly within its 4 hours. The rest bought nothing and made nothing.</dd>
+        <dt id="def-f-won">Won, lost</dt>
+        <dd>Of the ideas that bought anything, those that ended with more GP than they started with after tax, and those that ended with less.</dd>
+        <dt id="def-f-realised">Realised</dt>
+        <dd>What following the idea would have made after tax under the rules below: sales at the target plus the forced exit, minus what the buy cost.</dd>
+        <dt id="def-f-promised">Promised</dt>
+        <dd>The idea's net GP as published on its card: net margin times the quantity, as if every item bought and sold at the listed prices.</dd>
+        <dt id="def-f-kept">Share of the promise kept (Kept)</dt>
+        <dd>Realised over promised, ideas that bought nothing included. Below zero means the ideas lost GP in all.</dd>
+      </dl>
     </section>
     <section id="rules" aria-labelledby="rules-h">
       <h2 id="rules-h">How each idea is scored</h2>
       <ol class="rules">
         <li><strong>Start.</strong> The clock starts at the first 5-minute bucket after the hour went live on this site, not when the hour closed.</li>
-        <li><strong>Buy.</strong> Over the next 4 hours, the offer buys only in buckets where instant sells happened at or below the buy price, and takes at most 10% of their volume, never more than the quantity listed.</li>
-        <li><strong>Sell.</strong> Once bought, it sells at the target only in buckets where instant buys reached the sell price, again at most 10% of their volume.</li>
-        <li><strong>Forced exit.</strong> Whatever is unsold 24 hours after the start is sold at that last hour's average instant-sell price. This is where most losses come from.</li>
+        <li><strong>Buy.</strong> Over the next 4 hours, the offer buys only in 5-minute buckets whose average instant-sell price was at or below the buy price, and takes at most 10% of their volume, never more than the quantity listed.</li>
+        <li><strong>Sell.</strong> Once bought, it sells at the target only in buckets whose average instant-buy price reached the sell price, again at most 10% of their volume.</li>
+        <li><strong>Forced exit.</strong> Whatever is unsold 24 hours after the start is sold at that last hour's average instant-sell price, or at the last instant-sell price before it if nothing sold that hour. This is where most losses come from.</li>
         <li><strong>Tax.</strong> 2% of every sale, rounded down, capped at 5,000,000 GP an item, none on exempt items.</li>
       </ol>
       <p class="note">Known limits: 5-minute averages hide each bucket's best prices, so some fills are missed; queue position is unknown, so the 10% share may overstate fills, most of all on items that trade at a one-coin spread. Items that cannot be re-sold as bought (the Old school bond) are left out. The full rules and the checks behind them: <a href="https://github.com/sKoih-pond/osrs-ge-market-intel/blob/main/docs/methodology/paper_record.md">how the paper record is scored</a>.</p>

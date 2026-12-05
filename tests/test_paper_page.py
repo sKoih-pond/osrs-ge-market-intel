@@ -33,6 +33,7 @@ def row(hour, rank, realised, *, published=True, flag=False, bought=1, promised=
         "forced_price_source": None,
         "realised_gp": realised,
         "outcome": "no_fill" if not bought else ("win" if realised > 0 else "loss"),
+        "tax_exempt": rank == 9,
     }
 
 
@@ -62,12 +63,15 @@ def test_totals_and_weeks_count_published_scored_ideas_only():
     assert summary["available"] is True
 
 
-def test_the_page_lists_the_last_seven_days_idea_by_idea():
+def test_every_scored_day_has_its_own_file_idea_by_idea():
     rows = [row(AS_OF - timedelta(days=d), 1, 10) for d in range(2, 12)]
+    rows.append(row(AS_OF - timedelta(days=2), 9, 10))  # tax exempt
     summary, days = docs(rows)
-    assert len(summary["days"]) == 7 and summary["days"] == sorted(days)
-    first = days[summary["days"][-1]]["ideas"][0]
-    assert first["snapshot_at"] == "2026-11-28T12:00:00Z" and first["outcome"] == "win"
+    assert len(summary["days"]) == 10 and summary["days"] == sorted(days)
+    newest = days[summary["days"][-1]]["ideas"]
+    assert [i["rank"] for i in newest] == [1, 9]
+    assert newest[0]["snapshot_at"] == "2026-11-28T12:00:00Z" and newest[0]["outcome"] == "win"
+    assert newest[1]["tax_exempt"] is True and newest[0]["tax_exempt"] is False
 
 
 def test_documents_validate_and_say_when_the_record_is_missing():
@@ -75,8 +79,20 @@ def test_documents_validate_and_say_when_the_record_is_missing():
     summary, days = docs([row(AS_OF - timedelta(days=2), 1, 10)])
     publish.validate("paper", publish.paper_document(summary, gen))
     for doc in days.values():
-        publish.validate("paper_day", publish.paper_document(doc, gen))
+        day = publish.paper_day_document(doc)
+        publish.validate("paper_day", day)
+        assert "generated_at" not in day  # a closed day's file never changes
     empty, none = paper.record_documents(None, AS_OF, available=False)
     doc = publish.paper_document(empty, gen)
     publish.validate("paper", doc)
     assert doc["available"] is False and doc["totals"] is None and none == {}
+
+
+def test_a_page_data_fault_never_stops_the_publish(monkeypatch):
+    """A record row the contract rejects leaves the page unavailable; the hour still goes live."""
+    gen = AS_OF + timedelta(minutes=10)
+    bad = row(AS_OF - timedelta(days=2), 1, 10) | {"forced_price_source": "mid_price"}
+    monkeypatch.setattr(paper, "read_published", lambda lake: pa.Table.from_pylist([bad]))
+    record, days = publish.paper_page(None, AS_OF, gen)
+    assert record["available"] is False and days == {}
+    publish.validate("paper", record)

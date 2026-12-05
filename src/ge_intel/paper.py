@@ -600,7 +600,6 @@ def grades_for(lake, as_of: datetime) -> dict[int, dict] | None:
 
 # --- The methodology page's data (AT7): the published record, by week and idea by idea -------
 
-PAGE_DAYS = 7  # idea-level files on the page; the weekly table covers everything
 PAGE_COLUMNS = [
     "snapshot_at",
     "snapshot_date",
@@ -623,6 +622,7 @@ PAGE_COLUMNS = [
     "forced_price_source",
     "realised_gp",
     "outcome",
+    "tax_exempt",
 ]
 
 
@@ -654,8 +654,9 @@ def _iso(value) -> str | None:
 def record_documents(
     record: pa.Table | None, as_of: datetime, *, available: bool = True
 ) -> tuple[dict, dict[str, dict]]:
-    """`paper.json` (totals and weeks of the published record) and one document per UTC day
-    for the last `PAGE_DAYS` days with scored ideas, keyed by date."""
+    """`paper.json` (totals and weeks of the published record) and one document for every UTC
+    day with scored published ideas, keyed by date, so any published idea can be traced (AT7).
+    A closed day's document never changes, so a deploy uploads only the newest day's file."""
     summary = {
         "available": available,
         "scorer_version": SCORER_VERSION,
@@ -712,15 +713,12 @@ def record_documents(
     summary["weeks"] = [
         {"week_start": iso(w[0]), **dict(zip(keys, w[1:], strict=True))} for w in weeks
     ]
-    last_day = totals[1].date()
-    first_day = last_day - timedelta(days=PAGE_DAYS - 1)
     rows = (
         con.sql(
-            f"""select snapshot_at, idea_rank as rank, item_id, name, buy_price, sell_price,
-            feasible_quantity, promised_gp, entry_start, bought_qty, buy_completed_at, sold_qty,
-            forced_qty, forced_price, forced_price_source, realised_gp, outcome
-        from pub where snapshot_at >= timestamptz '{first_day.isoformat()} 00:00:00+00'
-        order by snapshot_at, idea_rank"""
+            """select snapshot_at, idea_rank as rank, item_id, name, buy_price, sell_price,
+            tax_exempt, feasible_quantity, promised_gp, entry_start, bought_qty, buy_completed_at,
+            sold_qty, forced_qty, forced_price, forced_price_source, realised_gp, outcome
+        from pub order by snapshot_at, idea_rank"""
         )
         .to_arrow_table()
         .to_pylist()

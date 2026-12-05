@@ -24,7 +24,7 @@ One closed hour (`data_as_of` is its end, exclusive) under one execution policy 
 The paper record (AT7, ADR-0022): every published idea scored 24 hours after it went live, under the rules in `docs/methodology/paper_record.md`. Items that cannot be re-sold as bought are left out.
 
 - `paper.json` (`contracts/v1/paper.schema.json`): `available` (false when the record could not be read that hour), the scorer version and policy, `graded_at` (the hour it was built for), the first and last scored hours, `totals` (ideas, those that bought anything, wins, losses, flat, no fill, realised and promised GP, the median result of an idea that bought, and the share of the promise kept) and the same figures per UTC week from Monday (`weeks`), and `days`, the dates that have a day file.
-- `paper/<date>.json` (`contracts/v1/paper_day.schema.json`): for each of the last 7 UTC days with scored ideas, every published idea of the day: its hour, rank, item, prices and quantity, what it promised, when its entry opened, what it bought and when, what sold at the target, what was forced out at 24 hours and at what price (and where that price came from), the realised GP and the outcome.
+- `paper/<date>.json` (`contracts/v1/paper_day.schema.json`): for every UTC day with scored ideas, every published idea of the day: its hour, rank, item, prices, whether its sale is tax exempt, its quantity, what it promised, when its entry opened, what it bought and when, what sold at the target, what was forced out at 24 hours and at what price (and where that price came from), the realised GP and the outcome. A day file carries no generation time, so a closed day's file never changes.
 
 ## `status.json`
 

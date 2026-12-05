@@ -2,13 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://kohstack.tech/ge/data/v1/schema/paper_day.schema.json",
   "title": "GE screener paper record: one UTC day of published ideas",
-  "description": "Each published idea of the day and its scored outcome (docs/methodology/paper_record.md).",
+  "description": "Each published idea of one UTC day and its scored outcome (docs/methodology/paper_record.md). A closed day's file never changes.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "contract",
     "contract_version",
-    "generated_at",
     "scorer_version",
     "attribution",
     "licence",
@@ -22,9 +21,6 @@
     "contract_version": {
       "type": "string",
       "pattern": "^1\\.\\d+\\.\\d+$"
-    },
-    "generated_at": {
-      "$ref": "#/$defs/utc"
     },
     "scorer_version": {
       "type": "string"
@@ -45,6 +41,7 @@
           "name",
           "buy_price",
           "sell_price",
+          "tax_exempt",
           "feasible_quantity",
           "promised_gp",
           "entry_start",
@@ -126,6 +123,9 @@
               "loss",
               "flat"
             ]
+          },
+          "tax_exempt": {
+            "type": "boolean"
           }
         }
       }

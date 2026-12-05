@@ -196,14 +196,15 @@ async function statusPage() {
 
 // AT7: the paper record, from paper.json and one file per day (docs/methodology/paper_record.md).
 function kept(x) {
-  return x === null ? "none promised" : `${x}%`;
+  return x === null ? "nothing promised" : `${x}%`;
 }
 
 const OUTCOME = { win: "won", loss: "lost", flat: "broke even", no_fill: "bought nothing" };
 
 function traceRow(i) {
   const forced = i.forced_qty
-    ? el("td", {}, amount(i.forced_qty), " at ", amount(i.forced_price ?? 0, " GP"))
+    ? el("td", {}, amount(i.forced_qty), " at ", amount(i.forced_price ?? 0, " GP"),
+        i.forced_price_source === "last_trade" ? " (last trade before the 24 hours)" : "")
     : el("td", { text: "none" });
   return el(
     "tr",
@@ -212,6 +213,7 @@ function traceRow(i) {
     el("th", { scope: "row", text: i.name ?? `Item ${i.item_id}` }),
     el("td", {}, amount(i.buy_price, " GP")),
     el("td", {}, amount(i.sell_price, " GP")),
+    el("td", { text: i.tax_exempt ? "exempt" : "2%" }),
     el("td", {}, amount(i.feasible_quantity)),
     el("td", {}, amount(i.bought_qty)),
     el("td", {}, amount(i.sold_qty)),
@@ -221,15 +223,25 @@ function traceRow(i) {
   );
 }
 
+function messageRow(tbody, text) {
+  const cols = tbody.closest("table").querySelectorAll("thead th").length;
+  tbody.replaceChildren(el("tr", {}, el("td", { colspan: String(cols), text })));
+}
+
 async function methodologyPage() {
+  const daySel = document.getElementById("day");
+  const hourSel = document.getElementById("hour");
+  const body = document.querySelector("#trace tbody");
   try {
     const [record, status] = await Promise.all([load("paper"), load("status")]);
     staleness(status);
     const asof = document.getElementById("asof");
     if (!record.available || !record.totals) {
-      asof.textContent = record.available
+      const why = record.available
         ? "No published idea has been scored yet: an idea is scored once its 24 hours are over."
         : "The record could not be read this hour. It will be back with the next update.";
+      asof.textContent = why;
+      for (const id of ["all-h", "weeks-h", "trace-h"]) document.getElementById(id).closest("section").hidden = true;
       return;
     }
     asof.textContent =
@@ -237,14 +249,15 @@ async function methodologyPage() {
       `scored under policy ${record.policy} (scorer ${record.scorer_version}). Updated ${utc(record.generated_at)}.`;
     const t = record.totals;
     const totals = document.getElementById("totals");
-    fact(totals, "Ideas scored", amount(t.ideas));
-    fact(totals, "Bought anything", amount(t.filled, ` (${gp.format(t.no_fill)} bought nothing)`));
-    fact(totals, "Won", amount(t.wins));
-    fact(totals, "Lost", amount(t.losses, t.flat ? ` (${gp.format(t.flat)} broke even)` : ""));
-    fact(totals, "Median result of an idea that bought", amount(t.median_filled_gp ?? 0, " GP"));
-    fact(totals, "Realised in all", amount(t.realised_gp, " GP"));
-    fact(totals, "Promised in all", amount(t.promised_gp, " GP"));
-    fact(totals, "Share of the promise kept", kept(t.share_kept_percent));
+    fact(totals, "Ideas scored", amount(t.ideas), "f-ideas");
+    fact(totals, "Bought anything", amount(t.filled, ` (${gp.format(t.no_fill)} bought nothing)`), "f-bought");
+    fact(totals, "Won", amount(t.wins), "f-won");
+    fact(totals, "Lost", amount(t.losses, t.flat ? ` (${gp.format(t.flat)} broke even)` : ""), "f-won");
+    fact(totals, "Median result of an idea that bought",
+      t.median_filled_gp === null ? "none bought" : amount(t.median_filled_gp, " GP"), "f-realised");
+    fact(totals, "Realised in all", amount(t.realised_gp, " GP"), "f-realised");
+    fact(totals, "Promised in all", amount(t.promised_gp, " GP"), "f-promised");
+    fact(totals, "Share of the promise kept", kept(t.share_kept_percent), "f-kept");
     document.querySelector("#weeks tbody").replaceChildren(
       ...record.weeks.slice().reverse().map((w) =>
         el(
@@ -261,28 +274,41 @@ async function methodologyPage() {
         ),
       ),
     );
-    const daySel = document.getElementById("day");
-    const hourSel = document.getElementById("hour");
-    const body = document.querySelector("#trace tbody");
     let day = null;
+    let wanted = null; // the day the latest request is for: an older response is dropped
     const showHour = () => {
-      const ideas = day.ideas.filter((i) => i.snapshot_at === hourSel.value);
-      body.replaceChildren(...ideas.map(traceRow));
+      body.replaceChildren(...day.ideas.filter((i) => i.snapshot_at === hourSel.value).map(traceRow));
     };
     const showDay = async () => {
+      const date = daySel.value;
+      wanted = date;
       hourSel.disabled = true;
-      const resp = await fetch(`${DATA}paper/${daySel.value}.json`, { cache: "no-cache" });
-      if (!resp.ok) throw new Error(`paper/${daySel.value}.json: HTTP ${resp.status}`);
-      day = await resp.json();
-      const hours = [...new Set(day.ideas.map((i) => i.snapshot_at))];
-      hourSel.replaceChildren(...hours.reverse().map((h) => el("option", { value: h, text: utc(h, false) })));
-      hourSel.disabled = false;
-      showHour();
+      messageRow(body, `Loading ${date}…`);
+      try {
+        const resp = await fetch(`${DATA}paper/${date}.json`, { cache: "no-cache" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const doc = await resp.json();
+        if (wanted !== date) return;
+        day = doc;
+        const hours = [...new Set(day.ideas.map((i) => i.snapshot_at))];
+        hourSel.replaceChildren(...hours.reverse().map((h) => el("option", { value: h, text: utc(h, false) })));
+        hourSel.disabled = false;
+        showHour();
+      } catch (err) {
+        if (wanted !== date) return;
+        day = null;
+        hourSel.replaceChildren();
+        messageRow(body, `The ideas of ${date} could not be loaded (${err.message}). Try again, or pick another day.`);
+      }
     };
     daySel.replaceChildren(...record.days.slice().reverse().map((d) => el("option", { value: d, text: d })));
-    daySel.addEventListener("change", () => showDay().catch(fail));
+    daySel.addEventListener("change", showDay);
     hourSel.addEventListener("change", showHour);
     if (record.days.length) await showDay();
+    else {
+      daySel.disabled = true;
+      messageRow(body, "No scored ideas to show yet.");
+    }
   } catch (err) {
     fail(err);
   }

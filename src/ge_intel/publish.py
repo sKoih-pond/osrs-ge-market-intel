@@ -201,6 +201,36 @@ def paper_document(doc: dict, generated_at: datetime) -> dict:
     }
 
 
+def paper_page(lake, end: datetime, generated_at: datetime) -> tuple[dict, dict[str, dict]]:
+    """The methodology page's data, validated. It is optional: any fault, a broken contract
+    included, leaves the page saying the record is unavailable while the hour still goes live
+    (AT4, ADR-0022)."""
+    try:
+        record, days = paper.record_documents(paper.read_published(lake), end)
+        record = paper_document(record, generated_at)
+        days = {d: paper_day_document(doc) for d, doc in days.items()}
+        validate("paper", record)
+        for doc in days.values():
+            validate("paper_day", doc)
+        return record, days
+    except Exception as exc:
+        print(json.dumps({"event": "paper_record_unavailable", "error": repr(exc)}), flush=True)
+        empty = paper.record_documents(None, end, available=False)[0]
+        return paper_document(empty, generated_at), {}
+
+
+def paper_day_document(doc: dict) -> dict:
+    """One day of the paper record. No generation time: a closed day's file never changes, so
+    a deploy uploads only the newest day's."""
+    return {
+        "contract": "ge-intel/v1/paper",
+        "contract_version": PAPER_CONTRACT_VERSION,
+        **doc,
+        "attribution": ATTRIBUTION,
+        "licence": LICENCE,
+    }
+
+
 def build_dist(
     snapshot: dict,
     status: dict,
@@ -283,16 +313,7 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
         print(json.dumps({"event": "execution_grade_unavailable", "error": repr(exc)}), flush=True)
         execution = None
     snapshot = snapshot_document(rows, end, generated_at, execution)
-    try:
-        record, days = paper.record_documents(paper.read_published(ctx.lake), end)
-    except Exception as exc:  # the methodology page says so; the hour still goes live
-        print(json.dumps({"event": "paper_record_unavailable", "error": repr(exc)}), flush=True)
-        record, days = paper.record_documents(None, end, available=False)
-    record = paper_document(record, generated_at)
-    days = {d: paper_document(doc, generated_at) for d, doc in days.items()}
-    validate("paper", record)
-    for doc in days.values():
-        validate("paper_day", doc)
+    record, days = paper_page(ctx.lake, end, generated_at)
     status = status_document(ctx, end, generated_at)
     validate("snapshot", snapshot)
     validate("status", status)
