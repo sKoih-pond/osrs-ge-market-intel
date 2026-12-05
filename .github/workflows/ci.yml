@@ -74,11 +74,30 @@ jobs:
           enable-cache: true
       - run: uv sync --locked --extra dev
       - run: uv sync --locked --extra dev --project engines
+      # The Delta jar Spark resolves from Maven Central at session start (delta-spark's
+      # configure_spark_with_delta_pip). One transient "unresolved dependency" failed CI on
+      # 4 December 2026; with the jar cached, a run no longer needs Maven Central. Spark 4 keeps
+      # Ivy's cache in ~/.ivy2.5.2, older releases in ~/.ivy2. Saved from main only: at about
+      # 160 MB a copy, a cache per branch would crowd the hourly job's out of the 10 GB.
+      - id: ivy
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.ivy2.5.2
+            ~/.ivy2
+          key: spark-ivy-${{ runner.os }}-${{ hashFiles('engines/uv.lock') }}
       - name: Engine tests
         working-directory: engines
         run: uv run pytest
       - name: PySpark against the DuckDB build
         run: uv run pytest -m spark
+      - if: github.ref == 'refs/heads/main' && steps.ivy.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.ivy2.5.2
+            ~/.ivy2
+          key: ${{ steps.ivy.outputs.cache-primary-key }}
 
   # The history DAG (orchestration/, ADR-0004 amended) imports cleanly and keeps its shape, in
   # Airflow's own environment and constraints.

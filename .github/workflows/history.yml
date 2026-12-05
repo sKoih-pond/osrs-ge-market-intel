@@ -72,6 +72,18 @@ jobs:
       - name: Install the batch engines
         if: contains(fromJSON('["reprocess", "benchmark", "airflow"]'), inputs.step)
         run: uv sync --locked --project engines
+      # The Delta jar Spark resolves from Maven Central at session start (delta-spark's
+      # configure_spark_with_delta_pip). One transient "unresolved dependency" failed CI on
+      # 4 December 2026; with the jar cached, a run no longer needs Maven Central. Spark 4 keeps
+      # Ivy's cache in ~/.ivy2.5.2, older releases in ~/.ivy2. Restored only: CI's Spark job on
+      # main saves it.
+      - if: contains(fromJSON('["reprocess", "benchmark", "airflow"]'), inputs.step)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.ivy2.5.2
+            ~/.ivy2
+          key: spark-ivy-${{ runner.os }}-${{ hashFiles('engines/uv.lock') }}
       # Dataset version 1 never changes, and `download` checks every restored file against its
       # pin, so a fixed key is safe.
       - id: dump
