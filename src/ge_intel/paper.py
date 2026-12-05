@@ -12,13 +12,14 @@ Everything runs in DuckDB over four relations the caller registers on the connec
 from __future__ import annotations
 
 import csv
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import duckdb
 import pyarrow as pa
 
 from ge_intel.policies import CASUAL_V1, Policy
+from ge_intel.timegrid import iso, sql_ts
 
 SCORER_VERSION = "paper-v1"
 GRADE_VERSION = "exec-grade-v1"
@@ -376,3 +377,166 @@ def picks(con: duckdb.DuckDBPyConnection, hour: datetime | None = None) -> list[
         f"where snapshot_at = timestamptz '{hour.isoformat()}'"
     )
     return con.sql(picks_sql()).to_arrow_table().to_pylist()
+
+
+# --- The hourly task and the grade the page publishes ------------------------------------------
+
+RECORD = "gold/paper_record"
+# An idea's horizon closes at most 24 h 45 min after its hour (t0 is at most 45 minutes in), so
+# the newest idea hour a run can score is 25 hours before the run's hour end.
+SCORE_DELAY = timedelta(hours=25)
+# Hours missed by earlier runs (a failed run, buckets filled late) are picked up within this,
+# as the 5-minute gap-fill does (ADR-0018); an older hour is a backfill.
+SCORE_LOOKBACK = timedelta(days=7)
+MAX_HOURS_PER_RUN = 24  # an hourly run's catch-up; a backfill interval has no cap
+
+
+def _hours(table: pa.Table | None) -> set[datetime]:
+    return set() if table is None else set(table.column("snapshot_at").to_pylist())
+
+
+def _dates(first: datetime, last: datetime) -> list:
+    days = (last.date() - first.date()).days
+    return [first.date() + timedelta(days=d) for d in range(days + 1)]
+
+
+FIVE_MINUTES = timedelta(minutes=5)
+
+
+def entry_start(hour: datetime, published_at: datetime | None) -> datetime:
+    """t0 in Python, by the same rule as `score_sql`: the first 5-minute bucket at or after the
+    hour went live, or at or after its AT4 deadline if it never did."""
+    at = published_at or hour + UNPUBLISHED_START
+    step = int(FIVE_MINUTES.total_seconds())
+    seconds = at.timestamp()
+    whole = -(-int(seconds * 1_000_000) // (step * 1_000_000)) * step
+    return datetime.fromtimestamp(whole, tz=UTC)
+
+
+def score_paper(ctx, start: datetime, end: datetime) -> dict:
+    """Score every idea hour whose horizon has closed by `end` and that has no record yet, from
+    `end - 25 h` back to `start - 25 h` or the lookback, whichever is earlier. An hour is scored
+    once and never rewritten (docs/methodology/paper_record.md). One whose window is not all
+    recorded yet, or whose horizon is still open (an hour that went live late), waits."""
+    from ge_intel.build import SNAPSHOT
+    from ge_intel.ingest import BUCKETS, PRICES
+    from ge_intel.ops import first_publish_times, runs
+
+    newest = end - SCORE_DELAY
+    oldest = min(start - SCORE_DELAY, newest - SCORE_LOOKBACK)
+    window = [
+        ("snapshot_date", "in", _dates(oldest, newest)),
+        ("snapshot_at", ">=", oldest),
+        ("snapshot_at", "<=", newest),
+    ]
+    idea_hours = _hours(
+        ctx.lake.read(
+            SNAPSHOT,
+            columns=["snapshot_at"],
+            filters=[*window, ("is_idea", "=", True), ("policy_id", "=", CASUAL_V1.id)],
+        )
+    )
+    done = _hours(ctx.lake.read(RECORD, columns=["snapshot_at"], filters=window))
+    todo = sorted(idea_hours - done)
+    if end - start <= timedelta(hours=1):  # an hourly run; a longer interval is a backfill
+        todo = todo[:MAX_HOURS_PER_RUN]
+    if not todo:
+        return {"hours_scored": 0, "ideas_scored": 0, "waiting": []}
+
+    publish_runs = [r for r in runs(ctx.lake, ctx.cache) if r["task"] == "publish"]
+    published = first_publish_times(publish_runs)
+    horizon = timedelta(hours=CASUAL_V1.exit_horizon_hours)
+    starts = {h: entry_start(h, published.get(h)) for h in todo}
+    manifest = ctx.lake.read(
+        BUCKETS,
+        columns=["bucket_start"],
+        filters=[
+            ("bucket_start", ">=", min(starts.values())),
+            ("bucket_start", "<", max(starts.values()) + horizon),
+        ],
+    )
+    recorded = set(manifest.column("bucket_start").to_pylist()) if manifest is not None else set()
+    steps = int(horizon / FIVE_MINUTES)
+    ready, waiting = [], []
+    for hour in todo:
+        t0 = starts[hour]
+        complete = all(t0 + k * FIVE_MINUTES in recorded for k in range(steps))
+        (ready if t0 + horizon <= end and complete else waiting).append(hour)
+    if not ready:
+        return {"hours_scored": 0, "ideas_scored": 0, "waiting": [iso(h) for h in waiting]}
+
+    first, last = min(starts[h] for h in ready), max(starts[h] for h in ready) + horizon
+    ideas = ctx.lake.read(
+        SNAPSHOT,
+        filters=[
+            ("snapshot_date", "in", sorted({h.date() for h in ready})),
+            ("snapshot_at", "in", ready),
+            ("is_idea", "=", True),
+            ("policy_id", "=", CASUAL_V1.id),
+        ],
+    )
+    prices = ctx.lake.read(
+        PRICES,
+        columns=[
+            "bucket_start",
+            "item_id",
+            "avg_high_price",
+            "high_volume",
+            "avg_low_price",
+            "low_volume",
+        ],
+        filters=[
+            ("bucket_date", "in", _dates(first, last)),
+            ("bucket_start", ">=", first),
+            ("bucket_start", "<", last),
+        ],
+    )
+    live = [h for h in ready if h in published]
+    pub = pa.table(
+        {
+            "snapshot_at": pa.array(live, pa.timestamp("us", "UTC")),
+            "published_at": pa.array([published[h] for h in live], pa.timestamp("us", "UTC")),
+        }
+    )
+    record = score(connect_tables(ideas, prices, pub), end=end).to_arrow_table()
+    days = ", ".join(f"'{d.isoformat()}'" for d in sorted({h.date() for h in ready}))
+    hours = ", ".join(f"'{sql_ts(h)}'" for h in ready)
+    ctx.lake.write(
+        RECORD,
+        record,
+        predicate=f"snapshot_date IN ({days}) AND snapshot_at IN ({hours})",
+        partition_by=["snapshot_date"],
+        metadata=ctx.metadata("score_paper", start, end),
+    )
+    return {
+        "hours_scored": len(ready),
+        "ideas_scored": record.num_rows,
+        "first_hour": iso(ready[0]),
+        "last_hour": iso(ready[-1]),
+        "waiting": [iso(h) for h in waiting],
+    }
+
+
+def grades_for(lake, as_of: datetime) -> dict[int, dict]:
+    """Each item's Execution grade at `as_of`, from the record already in the lake."""
+    record = lake.read(
+        RECORD,
+        columns=[
+            "item_id",
+            "snapshot_at",
+            "horizon",
+            "bought_qty",
+            "realised_gp",
+            "promised_gp",
+            "outcome",
+            "not_flippable",
+        ],
+        filters=[("snapshot_date", ">=", (as_of - timedelta(days=GRADE_DAYS + 1)).date())],
+    )
+    if record is None:
+        return {}
+    con = duckdb.connect()
+    con.sql("set TimeZone = 'UTC'")
+    con.register("scored", record)
+    rows = con.sql(grade_sql(as_of)).to_arrow_table().to_pylist()
+    return {r["item_id"]: r for r in rows}

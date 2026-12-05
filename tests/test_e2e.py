@@ -41,6 +41,7 @@ def test_hourly_run_succeeds(run):
         "ingest_latest": "success",
         "build_snapshot": "success",
         "publish": "built",  # no deploy outside the scheduled workflow
+        "score_paper": "success",  # nothing to score yet: no idea's horizon has closed
         "check_duplicates": "success",
         "compact_daily": "success",
         "maintain": "success",

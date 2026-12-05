@@ -35,9 +35,10 @@ from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import BUCKETS, ITEMS, LATEST, PRICES, PRICES_SCHEMA, Context
 from ge_intel.lake import ZSTD
 from ge_intel.ops import TASK_RUNS
+from ge_intel.paper import RECORD
 
 RETENTION_HOURS = 7 * 24
-TABLES = (PRICES, BUCKETS, LATEST, ITEMS, SNAPSHOT, TASK_RUNS)
+TABLES = (PRICES, BUCKETS, LATEST, ITEMS, SNAPSHOT, TASK_RUNS, RECORD)  # RECORD is never deleted
 # Unpartitioned, one small file per commit (about 170 and 370 a week): compacted daily too.
 DAILY_TABLES = (BUCKETS, TASK_RUNS)
 

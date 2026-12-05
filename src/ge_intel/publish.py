@@ -19,7 +19,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-from ge_intel import ops, tax
+from ge_intel import ops, paper, tax
 from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import BUCKETS, Context
 from ge_intel.policies import CASUAL_V1, DATA_GRADE_V2
@@ -29,7 +29,7 @@ from ge_intel.timegrid import iso
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
 CONTRACTS = ROOT / "contracts" / "v1"
-CONTRACT_VERSION = "1.0.0"
+CONTRACT_VERSION = "1.1.0"  # 1.1.0 (5 December 2026): the Execution grade, optional
 MAX_IDEAS = 100
 STALE_AFTER_MINUTES = 120  # AT3: every page warns once data is more than 2 hours old
 ATTRIBUTION = (
@@ -61,7 +61,29 @@ def _utc(value: datetime | None) -> str | None:
     return None if value is None else iso(value)
 
 
-def snapshot_document(rows: list[dict], end: datetime, generated_at: datetime) -> dict:
+def execution_record(grade: dict | None) -> dict | None:
+    if grade is None:
+        return None
+    share = grade["capture"]
+    return {
+        "ideas_scored": grade["ideas_scored"],
+        "ideas_filled": grade["ideas_filled"],
+        "wins": grade["wins"],
+        "losses": grade["losses"],
+        "realised_gp": grade["realised_gp"],
+        "promised_gp": grade["promised_gp"],
+        "share_kept_percent": None if share is None else round(100 * share, 1),
+    }
+
+
+def snapshot_document(
+    rows: list[dict],
+    end: datetime,
+    generated_at: datetime,
+    execution: dict[int, dict] | None = None,
+) -> dict:
+    """`execution`: each item's Execution grade at `end` (`paper.grades_for`); None when the record
+    could not be read, so the page says the grade is unavailable rather than "not rated"."""
     ideas = sorted((r for r in rows if r["is_idea"]), key=lambda r: r["idea_rank"])
     grades = [r["data_grade"] for r in rows]
     exempt_count = sum(1 for _ in (SEEDS / "tax_exemptions.csv").open()) - 1
@@ -81,6 +103,15 @@ def snapshot_document(rows: list[dict], end: datetime, generated_at: datetime) -
         "data_grade": {
             "version": DATA_GRADE_V2.version,
             "thresholds": {k: v for k, v in DATA_GRADE_V2.as_vars().items() if k != "version"},
+        },
+        "execution_grade": {
+            "version": paper.GRADE_VERSION,
+            "scorer_version": paper.SCORER_VERSION,
+            "available": execution is not None,
+            "graded_at": iso(end),
+            "window_days": paper.GRADE_DAYS,
+            "min_filled_ideas": paper.GRADE_MIN_FILLED,
+            "a_min_share_kept_percent": round(100 * paper.GRADE_A_CAPTURE),
         },
         "regime_id": rows[0]["regime_id"] if rows else "unknown",
         "counts": {
@@ -122,6 +153,10 @@ def snapshot_document(rows: list[dict], end: datetime, generated_at: datetime) -
                 "last_instant_sell_at": _utc(r["last_instant_sell_at"]),
                 "price_window_start": iso(r["price_window_start"]),
                 "price_window_end": iso(r["price_window_end"]),
+                "execution_grade": ((execution or {}).get(r["item_id"]) or {}).get(
+                    "execution_grade"
+                ),
+                "execution_record": execution_record((execution or {}).get(r["item_id"])),
             }
             for r in ideas[:MAX_IDEAS]
         ],
@@ -210,7 +245,12 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
     if not rows:
         raise RuntimeError(f"no gold snapshot for {iso(end)}; build_snapshot must run first")
     generated_at = ctx.now()
-    snapshot = snapshot_document(rows, end, generated_at)
+    try:
+        execution = paper.grades_for(ctx.lake, end)
+    except Exception as exc:  # optional field: a fault here must not stop the hour going live
+        print(json.dumps({"event": "execution_grade_unavailable", "error": repr(exc)}), flush=True)
+        execution = None
+    snapshot = snapshot_document(rows, end, generated_at, execution)
     status = status_document(ctx, end, generated_at)
     validate("snapshot", snapshot)
     validate("status", status)

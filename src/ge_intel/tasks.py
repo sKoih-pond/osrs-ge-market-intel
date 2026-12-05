@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from ge_intel import ingest, maintain, ops, publish, wiki
+from ge_intel import ingest, maintain, ops, paper, publish, wiki
 from ge_intel.build import build_snapshot, refuse_old_rebuild
 from ge_intel.ingest import Context
 from ge_intel.timegrid import DAY, HOUR, floor, iso
@@ -71,6 +71,9 @@ REGISTRY: dict[str, Task] = {
             refuse_old=refuse_old_rebuild,  # ADR-0019 amendment of 12 November 2026
         ),
         Task("publish", publish.publish, ("build_snapshot",), "hourly", ()),
+        # After the publish, so a fault here never holds up the hour going live (AT4). The page
+        # reads the grade from the record earlier runs wrote.
+        Task("score_paper", paper.score_paper, ("ingest_5m", "publish"), "hourly", (paper.RECORD,)),
         Task("check_duplicates", maintain.check_duplicates, ("ingest_5m",), "daily", ()),
         Task(
             "compact_daily",

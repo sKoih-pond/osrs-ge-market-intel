@@ -93,6 +93,8 @@ nav a { display: inline-block; padding: 0.625rem 0; }
   color: var(--text);
 }
 .grade-B { border-style: dashed; } /* shape, not colour, separates the grades */
+.grade-C { border-style: dotted; }
+.grade-none { border-style: dotted; border-width: 1px; font-weight: 600; }
 
 .facts { display: grid; grid-template-columns: fit-content(50%) 1fr; gap: 0.25rem 0.75rem; margin: 0; }
 .facts dt { color: var(--text-muted); }
