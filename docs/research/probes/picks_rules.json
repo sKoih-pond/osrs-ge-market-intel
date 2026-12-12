@@ -1,0 +1,6 @@
+[
+ {"name": "exit-load-under-0.05", "filter": "execution_grade = 'A' and ideas_filled >= 100 and wins >= 0.9 * ideas_filled and qty_over_highvol24 < 0.05", "score": "round(net_gp * capture)", "members_slots": 4, "f2p_slots": 2},
+ {"name": "E1-load-under-0.02", "filter": "execution_grade = 'A' and ideas_filled >= 100 and wins >= 0.9 * ideas_filled and qty_over_highvol24 < 0.02", "score": "round(net_gp * capture)", "members_slots": 4, "f2p_slots": 2},
+ {"name": "E2-no-runup", "filter": "execution_grade = 'A' and ideas_filled >= 100 and wins >= 0.9 * ideas_filled and ret_24h_7d < 0.05", "score": "round(net_gp * capture)", "members_slots": 4, "f2p_slots": 2},
+ {"name": "E3-liquid-buys", "filter": "execution_grade = 'A' and ideas_filled >= 100 and wins >= 0.9 * ideas_filled and instant_sell_volume_1h >= 10000", "score": "round(net_gp * capture)", "members_slots": 4, "f2p_slots": 2}
+]

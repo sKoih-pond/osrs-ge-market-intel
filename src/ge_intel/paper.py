@@ -299,16 +299,30 @@ def score(con: duckdb.DuckDBPyConnection, policy: Policy = CASUAL_V1, end: datet
 
 # --- Manual-trade check (kickoff decision 12): which live ideas to try in game ----------------
 
-PICKS_VERSION = "picks-v1"
+PICKS_VERSION = "picks-v2"
 PICK_MIN_FILLED = 100  # a deep record, well past the grade's floor of 30
 PICK_MIN_WIN_SHARE = 0.9  # of filled ideas
+# picks-v2 (12 Dec 2026): the stack must be under 5% of the item's instant-buy volume in the 24
+# hours before the hour. A bigger stack waits for buyers until most of it is forced out at the
+# horizon. Tuned on 2 to 25 Nov and checked once on 27 Nov to 11 Dec: docs/evidence/picks_tuning.md.
+PICK_MAX_EXIT_LOAD_BP = 500
+EXIT_LOAD_WINDOW = timedelta(hours=24)
 
 
-def picks_sql(members_slots: int = 4, f2p_slots: int = 2) -> str:
+def picks_sql(
+    members_slots: int = 4, f2p_slots: int = 2, max_exit_load_bp: int | None = PICK_MAX_EXIT_LOAD_BP
+) -> str:
     """Ideas of the hour in relation `hour_ideas` to try in game, using grades in relation
-    `grades` (the output of `grade_sql`). Probes are one-coin ideas (a sell price one coin above
-    the buy price, possible only where the sale pays no tax): they test the fill assumption
-    where it is weakest, against very large queues. The others need at least two coins."""
+    `grades` (the output of `grade_sql`) and each item's instant-buy volume over the 24 hours
+    before the hour in relation `hour_volume`. Probes are one-coin ideas (a sell price one coin
+    above the buy price, possible only where the sale pays no tax): they test the fill assumption
+    where it is weakest, against very large queues. The others need at least two coins.
+    `max_exit_load_bp=None` gives picks-v1, which had no exit-load condition."""
+    exit_load = (
+        ""
+        if max_exit_load_bp is None  # whole numbers: stack / volume < bp / 10000
+        else f"and h.feasible_quantity * 10000 < {max_exit_load_bp} * v.instant_buy_volume_24h"
+    )
     return f"""
 with cand as (
     select
@@ -316,14 +330,17 @@ with cand as (
         g.execution_grade, g.ideas_filled, g.wins, g.losses, g.capture,
         cast(round(h.net_gp * g.capture) as bigint) as expected_gp,
         h.buy_price * h.feasible_quantity as total_cost,
-        h.sell_price - h.buy_price = 1 as probe
+        h.sell_price - h.buy_price = 1 as probe,
+        coalesce(v.instant_buy_volume_24h, 0) as instant_buy_volume_24h
     from hour_ideas h
     join grades g using (item_id)
+    left join hour_volume v using (item_id)
     left join not_flippable n using (item_id)
     where h.is_idea and n.item_id is null
       and h.data_grade = 'A' and g.execution_grade = 'A'
       and g.ideas_filled >= {PICK_MIN_FILLED}
       and g.wins >= {PICK_MIN_WIN_SHARE} * g.ideas_filled
+      {exit_load}
 ),
 ranked as (
     select *, row_number() over (partition by probe, members order by expected_gp desc, item_id)
@@ -366,17 +383,28 @@ def newest_hour(con: duckdb.DuckDBPyConnection) -> datetime:
     return con.sql("select max(snapshot_at) from ideas").fetchone()[0]
 
 
-def picks(con: duckdb.DuckDBPyConnection, hour: datetime | None = None) -> list[dict]:
+def picks(
+    con: duckdb.DuckDBPyConnection,
+    hour: datetime | None = None,
+    max_exit_load_bp: int | None = PICK_MAX_EXIT_LOAD_BP,
+) -> list[dict]:
     """The manual-trade sheet for one hour of `ideas` (the newest by default), each item graded
-    at that hour from `scored`, as the page grades it (`grades_for`): the same inputs always
-    give the same sheet, whenever it is run."""
+    at that hour from `scored`, as the page grades it (`grades_for`), and its exit load read from
+    the `prices` before the hour: the same inputs always give the same sheet, whenever it is run."""
     hour = hour or newest_hour(con)
     con.sql("create or replace temp table grades as " + grade_sql(hour))
     con.sql(
         "create or replace temp view hour_ideas as select * from ideas "
         f"where snapshot_at = timestamptz '{hour.isoformat()}'"
     )
-    return con.sql(picks_sql()).to_arrow_table().to_pylist()
+    con.sql(
+        "create or replace temp table hour_volume as select item_id, "
+        "cast(sum(high_volume) filter (where avg_high_price is not null) as bigint) "
+        "as instant_buy_volume_24h "
+        f"from prices where bucket_start >= timestamptz '{(hour - EXIT_LOAD_WINDOW).isoformat()}' "
+        f"and bucket_start < timestamptz '{hour.isoformat()}' group by item_id"
+    )
+    return con.sql(picks_sql(max_exit_load_bp=max_exit_load_bp)).to_arrow_table().to_pylist()
 
 
 # --- The hourly task and the grade the page publishes ------------------------------------------

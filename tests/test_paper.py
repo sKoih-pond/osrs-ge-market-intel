@@ -342,7 +342,7 @@ def test_the_cache_reads_the_first_successful_publish_only(tmp_path):
     assert rows[0]["entry_start"] == H + 25 * M
 
 
-# --- The manual-trade sheet (picks-v1) ------------------------------------------------------
+# --- The manual-trade sheet (picks-v2) ------------------------------------------------------
 
 
 def record_rows(item_id, *, ideas=100, wins=95, gp=60, promised=100, age=timedelta(days=2)):
@@ -353,15 +353,22 @@ def record_rows(item_id, *, ideas=100, wins=95, gp=60, promised=100, age=timedel
     ]
 
 
-def sheet(hour_ideas, scored, hour=AS_OF):
+def sheet(hour_ideas, scored, hour=AS_OF, prices=None, **kw):
+    """By default every item has ample instant-buy volume, so the exit load never binds."""
     import duckdb
 
+    if prices is None:
+        prices = [
+            bucket(i["item_id"], hour - timedelta(hours=1), high=1, high_volume=10**9)
+            for i in hour_ideas
+        ]
     con = duckdb.connect()
     con.sql("set TimeZone = 'UTC'")
     con.register("scored", pa.Table.from_pylist(scored))
     con.register("ideas", pa.Table.from_pylist(hour_ideas))
+    con.register("prices", pa.Table.from_pylist(prices, schema=PRICE_SCHEMA))
     paper.register_not_flippable(con)
-    return {r["item_id"]: r for r in paper.picks(con, hour)}
+    return {r["item_id"]: r for r in paper.picks(con, hour, **kw)}
 
 
 def live(item_id, buy, sell, *, members=True, grade="A", hour=AS_OF, net_gp=10):
@@ -411,3 +418,28 @@ def test_the_sheet_keeps_four_members_and_two_free_to_play_slots():
     got = sheet(hour, scored)
     assert sorted(i for i, r in got.items() if r["members"]) == [2, 3, 4, 5]
     assert sorted(i for i, r in got.items() if not r["members"]) == [7, 8]
+
+
+def test_a_stack_must_be_under_5_percent_of_the_last_days_instant_buy_volume():
+    # Each item lists 10; 5% of the volume must exceed it, so 200 is out and 201 is in.
+    scored = record_rows(1) + record_rows(2) + record_rows(3) + record_rows(4)
+    hour = [live(k, 100, 110) | {"feasible_quantity": 10} for k in (1, 2, 3, 4)]
+    day = AS_OF - timedelta(hours=24)
+    prices = [
+        bucket(1, day, high=110, high_volume=200),  # load exactly 5%: out
+        bucket(2, day, high=110, high_volume=150),  # first bucket of the window counts
+        bucket(2, AS_OF - 5 * M, high=110, high_volume=51),  # last bucket too: 201 in all
+        bucket(3, day - 5 * M, high=110, high_volume=10**6),  # before the window: no volume
+        bucket(3, AS_OF, high=110, high_volume=10**6),  # the hour itself is not known yet
+        bucket(4, day, high=None, high_volume=10**6),  # volume without a price does not count
+    ]
+    got = sheet(hour, scored, prices=prices)
+    assert set(got) == {2}
+    assert got[2]["instant_buy_volume_24h"] == 201
+
+
+def test_picks_v1_had_no_exit_load_condition():
+    scored = record_rows(1)
+    hour = [live(1, 100, 110) | {"feasible_quantity": 10}]
+    assert sheet(hour, scored, prices=[]) == {}
+    assert set(sheet(hour, scored, prices=[], max_exit_load_bp=None)) == {1}
