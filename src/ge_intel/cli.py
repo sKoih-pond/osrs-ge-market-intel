@@ -223,7 +223,7 @@ def run_paper(step: str, cache: Path) -> int:
     rows = paper.picks(con, hour)
     keep = (
         "snapshot_at item_id name members probe buy_price sell_price net_margin feasible_quantity "
-        "total_cost net_gp expected_gp ideas_filled wins losses capture"
+        "total_cost net_gp expected_gp ideas_filled wins losses capture instant_buy_volume_24h"
     ).split()
     for r in rows:
         print(json.dumps({k: r[k] for k in keep}, default=str))

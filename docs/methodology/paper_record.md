@@ -34,14 +34,19 @@ Ideas name a price; the Execution grade says whether that kind of idea has held 
 
 The 30% line was one of four candidate rules tried on a first, uncorrected scoring of the same weeks, so it is not fully out of sample; `docs/evidence/paper_record.md` shows how steady the gap between A and C was week by week, which is the evidence. The 30-idea floor is an operating rule.
 
-## The manual-trade sheet (`picks-v1`)
+## The manual-trade sheet (`picks-v2`)
 
 Kickoff decision 12's manual-trade log needs ideas to try in game. `ge-intel paper picks` lists them from one hour of ideas, each item graded at that hour as the page grades it, so the same data always gives the same sheet:
 
 - Data grade A and Execution grade A that hour, at least 100 filled ideas in the item's 14-day record, and at least 90% of them won. Items on the not-flippable list never appear.
+- **Exit load (new in `picks-v2`, 12 December 2026):** the listed stack must be under 5% of the item's instant-buy volume in the 24 hours before the hour. At a 10% queue share a bigger stack needs at least half a day of instant buys to sell, and only those at or above the target count, so much of it is forced out at the horizon. The sheet prints the volume as `instant_buy_volume_24h`.
 - **Probes:** one-coin ideas (sell one coin above buy), at most one members and one free-to-play. They test the 10% queue assumption where it is weakest.
 - **The rest** need at least two coins of spread: up to four members and two free-to-play, ranked by `net_gp` times the item's share of promise kept.
 - The command refuses an hour more than 2 hours old: prices move, and an old sheet is not one to trade on.
+
+**Trade the sheet within the hour, at its prices.** On the tuning weeks (2 to 25 November), acting an hour late cost `picks-v1` 6% of its paper result, and an hour late with both prices one coin lower cost 17%. On the holdout weeks (27 November to 10 December) the costs were 13% and 20%. The coin matters most on cheap items: under 100 GP, late and a coin lower kept only three quarters of the result, because one coin is 1 to 2% of the price.
+
+`picks-v2` was tuned on the paper record and checked once on weeks it had not seen (`docs/evidence/picks_tuning.md`). Changes that only help under the 10% queue share, and lose under the generous reading, wait for the manual-trade log to say which reading is closer to the game.
 
 ## Known biases
 
