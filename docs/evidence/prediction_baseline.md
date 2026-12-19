@@ -1,6 +1,6 @@
-# The chance that an idea makes money: the baseline (`prediction-baseline-v1`), draft
+# The chance that an idea makes money: the baseline (`prediction-baseline-v1`)
 
-Run on 19 December 2026, read only, on the development copy of the paper record: ideas whose 24-hour horizon closed before 12 December 2026 00:00 UTC. The price data is CC BY-NC-SA 3.0 (ADR-0013) and stays out of git. Every figure here is an aggregate; no idea-level rows or prices are reproduced. The method is fixed by `docs/registrations/prediction-baseline-v1.md` (commit `4d17af7`) and run by `docs/research/probes/prediction_baseline.py`. This is a draft: the test days have not been run.
+Run on 19 December 2026, read only, on the development copy of the paper record: ideas whose 24-hour horizon closed before 12 December 2026 00:00 UTC. The price data is CC BY-NC-SA 3.0 (ADR-0013) and stays out of git. Every figure here is an aggregate; no idea-level rows or prices are reproduced. The method is fixed by `docs/registrations/prediction-baseline-v1.md` (commit `4d17af7`) and run by `docs/research/probes/prediction_baseline.py`. The test days (12 to 17 December) were run once, at the end, on a sealed copy; their results are in "Test days" below.
 
 ## What is measured
 
@@ -123,9 +123,66 @@ Three checks were run on the development data after the probe was written. None 
 - **Look-ahead.** In a copy of the development data, every outcome whose horizon closed after a cut-off was changed. No record, grade, group rate, `p0`, map or `p` at or before the cut-off moved; one hour after it, 659 of 667 ideas did, so a leak of one hour would have shown.
 - **Statistics.** Brier, AUC (by average ranks, a different method), log loss, precision at 10, the bands, P(fill), P(profit given fill), the skill references and the weekly maps were recomputed from the predictions and agree to 6 decimals. The Murphy parts add up to the Brier score within rounding in every entry, and `p0`, grade and group agree with `paper.grade_sql` at four further hours.
 
-## Test days (12 to 17 December): not yet run
+## Test days (12 to 17 December)
 
-The maintainer runs this once, on the sealed data, with the development choice of `a` fixed and nothing else changed. Run it from the root of a checkout of this branch; `SPRINT` is the sprint worktree that holds `.venv` and `data/sprint_1219`:
+Run once on 19 December 2026 at 09:24 UTC, from commit `e328406` of this branch, on the sealed copy of the record: the whole record pulled read-only at 08:17 UTC and scored to 18 December 07:00. `a = 10` was fixed and nothing else changed. The registration was committed at 08:19 UTC (`74cdc1d`) and merged to main at 08:28 UTC (`57294a9`), before this run. The probe's own checks passed on the sealed data: the grade equalled `paper.grade_sql` at five hours (up to 2,290 items), `p0` equalled a brute-force count, and the pool-adjacent-violators check passed.
+
+| File (sealed) | Rows | SHA-256 |
+|---|---|---|
+| `paper_scored.parquet` | 1,026,690 | `c480ad82048d1dd9408fed77335aab4dc3c79c97c2284699f403a3e9ebbe1ca9` |
+| `market_snapshot.parquet` | 1,044,413 | `28dd7002cbc92cd330a78737ff144fe5ea55ca7df4a242ec6d2bd235cb78b028` |
+| `prices_5m.parquet` | 30,170,713 | `7d40b562388309df7df1fcdb09095b86d1533abec6a902454a9fe8e0d2a0bcbd` |
+| `task_runs.parquet` | 11,031 | `4b33719bb35d1550b61011a026129c28e45c88af0a6a14385906f7eb38ca381e` |
+
+Published ideas, `a = 10`. The six days fall in two calibration weeks:
+
+| Idea days | Map of the week of | Ideas | Brier | Calibration rate | Skill | Reliability | Resolution | Uncertainty | AUC | Log loss | Precision at 10 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 12 to 13 Dec | 7 Dec | 4,800 | 0.2257 | 0.514 | 0.096 | 0.0035 | 0.0276 | 0.2497 | 0.678 | 0.643 | 0.415 |
+| 14 to 17 Dec | 14 Dec | 8,900 | 0.2226 | 0.509 | 0.109 | 0.0014 | 0.0284 | 0.2496 | 0.679 | 0.634 | 0.393 |
+| **All six days** | | **13,700** | **0.2237** | 0.511 | **0.104** | 0.0021 | 0.0281 | 0.2497 | **0.679** | 0.637 | **0.401** |
+| Development, for comparison | | 90,156 | 0.2264 | | 0.094 | 0.0019 | 0.0255 | 0.2499 | 0.669 | 0.642 | 0.405 |
+
+Across the six days, the published ideas filled 71.6% of the time, made money 51.8% of the time (72.4% of filled ideas), missed their promise by 198,796 GP on average, and kept a median of 1.6% of it.
+
+Reliability, published ideas, all six days. The gap is the observed rate minus the mean `p`, in points:
+
+| Band of `p` | Ideas | Mean `p` | Observed | Gap | P(fill) | P(profit given fill) |
+|---|---|---|---|---|---|---|
+| 0.0 to 0.1 | 95 | 0.044 | 0.147 | +10.4 | 0.389 | 0.378 |
+| 0.1 to 0.2 | 602 | 0.155 | 0.184 | +2.9 | 0.419 | 0.440 |
+| 0.2 to 0.3 | 1,113 | 0.270 | 0.269 | -0.1 | 0.518 | 0.519 |
+| 0.3 to 0.4 | 1,859 | 0.366 | 0.356 | -1.0 | 0.583 | 0.610 |
+| 0.4 to 0.5 | 1,530 | 0.445 | 0.449 | +0.4 | 0.652 | 0.688 |
+| 0.5 to 0.6 | 3,978 | 0.556 | 0.567 | +1.1 | 0.763 | 0.744 |
+| 0.6 to 0.7 | 4,158 | 0.656 | 0.662 | +0.6 | 0.839 | 0.789 |
+| 0.7 to 0.8 | 173 | 0.755 | 0.740 | -1.5 | 0.867 | 0.853 |
+| 0.8 to 0.9 | 48 | 0.846 | 0.979 | +13.3 | 0.979 | 1.000 |
+| 0.9 to 1.0 | 144 | 0.986 | 0.993 | +0.7 | 1.000 | 0.993 |
+
+**The display rule passes.**
+
+1. Brier skill is above 0 in every development week (lowest 0.083) and in the test days (0.096 and 0.104 by calibration week, 0.104 together).
+2. Six test bands have at least 200 ideas, and all six sit within 5 points of their observed rate (the largest gap is 2.9 points).
+
+So, under ADR-0009, the cards may show `p` with its band's observed hit rate. Two thin bands missed by far more: 0.0 to 0.1 (95 ideas, +10.4 points) and 0.8 to 0.9 (48 ideas, +13.3 points). That is why a card must show the band's own count and observed rate beside `p`, not `p` alone.
+
+**In plain words:** on six days the method had never seen, the chance of profit beat always saying the average by about 10% in Brier terms. Wherever a band held enough ideas to judge, its stated chances matched what happened within 3 points. It put an idea that made money above one that did not about 68% of the time. It is a modest forecast: most published ideas get a chance between 30% and 70%, and about half of them make money.
+
+The site's top ten made money 40.1% of the time, against 51.8% for all published ideas, as in every development week. The ranking by promised GP favours ideas that come true less often than the rest of the page.
+
+**Independent checks of this run:**
+
+- **Aggregates:** the Brier score and precision at 10 were recomputed in separate code from the per-idea output (`a1_test_predictions.parquet`). They came to 0.22367 and 0.40073, the same as the probe.
+- **Blind re-implementation:** the separate script from the development check was re-run on the sealed data, with only its cut-off moved to 18 December. It agreed with the probe idea for idea on all 96,256 test-day ideas: `y`, `p0` and `p` all differed by 0.0. On published ideas it gave the same Brier score (0.22367) and the same precision at 10 (0.40073).
+
+**Limits:**
+
+- Six days in two calibration weeks, from one market.
+- The outcome is `paper-v1`'s simulated fill (at most 10% of the hour's trades at the price), not real trades.
+- The ends of the range are thin.
+
+The command, from the root of a checkout of this branch (`SPRINT` is the sprint worktree that holds `.venv` and `data/sprint_1219`):
 
 ```bash
 SPRINT=/path/to/.claude/worktrees/v1-sprint
@@ -133,8 +190,6 @@ PYTHONPATH=src $SPRINT/.venv/bin/python docs/research/probes/prediction_baseline
   --data $SPRINT/data/sprint_1219/sealed --out $SPRINT/data/sprint_1219/out/a1_test.json \
   --eval-start 2026-12-12T00:00:00+00:00 --eval-end 2026-12-18T00:00:00+00:00 --alpha 10
 ```
-
-The sealed folder is assumed (not opened here) to hold the same four file names, with `paper_scored.parquet` covering the whole record from 19 October to the last test idea, not only the test days: the 14-day records and 21-day calibration windows reach back before 12 December. The test days fall in two calibration weeks (7 and 14 December); `overall` in the output is the six test days together, and the display rule's test parts are read from it. The same mode was rehearsed on development data across a week boundary (5 to 8 December): its `p` matched the development run idea for idea.
 
 ## Rebuild
 
