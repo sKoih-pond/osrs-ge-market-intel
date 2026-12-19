@@ -1,6 +1,6 @@
 # Data grade (`data-grade-v2`)
 
-**Status:** v2 in use from 20 October 2026 (v1 was live for its first hour only; see below). **Decided:** 20 October 2026, from the measurements below. **Code:** `ge_intel.policies.DATA_GRADE_V2`, applied in `dbt/models/marts/market_snapshot.sql`. **Reproduce:** `python scripts/fetch_raw.py --end 2026-10-19T22:00:00Z --hours-5m 24 --hours-1h 336`, then `python scripts/derive_data_grade.py`.
+**Status:** v2 in use from 20 October 2026 (v1 was live for its first hour only; see below). **Decided:** 20 October 2026, from the measurements below. **Code:** `ge_intel.policies.DATA_GRADE_V2`, applied in `dbt/models/marts/market_snapshot.sql`. **Reproduce:** `python scripts/fetch_raw.py --end 2026-10-19T22:00:00Z --hours-5m 24 --hours-1h 336`, then `python scripts/derive_data_grade.py`. **Checked:** 19 December 2026, on 1 November to 10 December: the order A < B < C holds every week and no threshold would move (`docs/evidence/data_grade_validation.md`).
 
 The Data grade answers one question from ADR-0009: **is the observation sound?** For a screener idea, the observation is the pair of reference prices taken from the last closed hour (instant-sell VWAP to buy at, instant-buy VWAP to sell at). The grade says how far those prices can be trusted as a basis for the next few hours. It says nothing about whether an offer will fill (the Execution grade, later in v1) or whether the price will rise (the Prediction grade, after the ML gate).
 
