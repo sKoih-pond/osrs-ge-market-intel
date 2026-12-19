@@ -142,7 +142,7 @@ Against the real lake, read the R2 key and secret from the Keychain into the com
 
 - **Backfill** (one writer per table: only before the task is live, or with `hourly` disabled): `ge-intel run score_paper --start <first idea hour + 25 h> --end <a closed hour>`. An interval longer than an hour has no 24-hour cap.
 - **Never rewrite scored rows.** A rule change is a new `scorer_version` in `src/ge_intel/paper.py`, written beside the old rows in a reviewed pull request.
-- **Locally, read only:** `ge-intel paper pull`, `score` and `picks` (`docs/evidence/paper_record.md`).
+- **Locally, read only:** `ge-intel paper pull`, `score` and `picks` (`docs/evidence/paper_record.md`). A sent sheet is back-tested with `ge-intel paper backtest-pull` and `backtest` (`docs/methodology/sheet_backtest.md`).
 
 ## Useful commands
 

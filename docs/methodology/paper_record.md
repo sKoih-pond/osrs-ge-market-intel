@@ -44,6 +44,8 @@ Kickoff decision 12's manual-trade log needs ideas to try in game. `ge-intel pap
 - **The rest** need at least two coins of spread: up to four members and two free-to-play, ranked by `net_gp` times the item's share of promise kept.
 - The command refuses an hour more than 2 hours old: prices move, and an old sheet is not one to trade on.
 
+Once a sent sheet's 24 hours have passed, `ge-intel paper backtest` replays each pick as listed and as sent, and checks the listed pick against its row in this record (`docs/methodology/sheet_backtest.md`).
+
 **Trade the sheet within the hour, at its prices.** On the tuning weeks (2 to 25 November), acting an hour late cost `picks-v1` 6% of its paper result, and an hour late with both prices one coin lower cost 17%. On the holdout weeks (27 November to 10 December) the costs were 13% and 20%. The coin matters most on cheap items: under 100 GP, late and a coin lower kept only three quarters of the result, because one coin is 1 to 2% of the price.
 
 `picks-v2` was tuned on the paper record and checked once on weeks it had not seen (`docs/evidence/picks_tuning.md`). Changes that only help under the 10% queue share, and lose under the generous reading, wait for the manual-trade log to say which reading is closer to the game.
