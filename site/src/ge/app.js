@@ -115,14 +115,14 @@ function tenth(x) {
 
 function chance(idea, meta) {
   if (!meta) return null; // a snapshot from before contract 1.2.0
-  const p = el("p", { class: "grade chance" }, el("a", { href: "/ge/methodology/#chance" }, "Chance of profit"));
+  const p = el("p", { class: "grade chance" }, el("a", { href: "/ge/methodology/#chance" }, "Chance of profit:"));
   const c = idea.prediction;
-  if (!meta.available) p.append(": unavailable this hour.");
-  else if (!c || !c.available) p.append(": not enough history yet.");
+  if (!meta.available) p.append(" unavailable this hour.");
+  else if (!c || !c.available) p.append(" not enough history yet.");
   else {
     const [lo, hi] = c.band.split("-").map(Number);
     const to = new Date(meta.fitted_through).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
-    p.append(": ", el("strong", { text: whole(c.p_profit) }),
+    p.append(" ", el("strong", { text: whole(c.p_profit) }),
       `. Of ${gp.format(c.band_n)} published ideas it put at ${whole(lo)} to ${whole(hi)} in the ${meta.calibration_days} days to ${to}, ` +
       `${whole(c.band_hit_rate)} made money; ${tenth(c.band_p10_kept)}.`);
   }

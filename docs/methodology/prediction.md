@@ -57,7 +57,7 @@ The card shows `p` as a whole percent with its band's evidence, for example "Cha
 
 ## Evidence
 
-Run once on test days the method had never seen, 12 to 17 December 2026 (UTC), on a sealed copy of the record (`docs/evidence/prediction_baseline.md`, branch `research/prediction-baseline`): 13,700 published ideas, Brier score 0.2237 against 0.2497 for always saying the calibration window's average hit rate, a Brier skill of 0.104. Every band with at least 200 published ideas had its mean `p` within 2.9 points of its observed rate; the two thin bands, 0.0-0.1 (95 ideas) and 0.8-0.9 (48 ideas), missed by 10.4 and 13.3 points. So the display rule passed, and each card shows its band's own count and hit rate beside `p`.
+Run once on test days the method had never seen, 12 to 17 December 2026 (UTC), on a sealed copy of the record (`docs/evidence/prediction_baseline.md`, branch `research/prediction-baseline`): 13,700 published ideas, Brier score 0.2237 against 0.2497 for always saying the calibration window's average hit rate, a Brier skill of 0.104. Every band with at least 200 published ideas had its mean `p` within 3 points of its observed rate (largest gap 2.97 points, band 0.1-0.2); the two thin bands, 0.0-0.1 (95 ideas) and 0.8-0.9 (48 ideas), missed by 10.4 and 13.3 points. So the display rule passed, and each card shows its band's own count and hit rate beside `p`.
 
 - **Brier score:** the mean of `(p - y)^2`, `y` being 1 when the idea made money. Lower is better; 50% every time scores 0.25.
 - **Brier skill:** `1 - Brier / Brier of the reference`, the reference being the pooled hit rate of each week's calibration window. Above 0 beats the average.
