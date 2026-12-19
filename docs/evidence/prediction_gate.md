@@ -21,9 +21,9 @@ Six days is little evidence, so "not proven" is the likely result, and it will b
 - **Weeks:** Monday-start UTC. The week of 10 November starts on Monday 9 November, so the five development weeks start on 9, 16, 23 and 30 November and 7 December. The last one has four days (7 to 10 December), as ideas from 11 December had not closed by 12 December.
 - **Training:** for a week starting at `W`, published ideas from 3 November whose horizon closed at or before `W - 24 hours` (9,306 rows for the first week, 73,580 for the last).
 - **Model:** L2 logistic regression with λ = 1.0 on the coefficients (`0.5 * λ * |b|^2` on the summed log loss), none on the intercept. Newton's method (IRLS), with `X'WX` and `X'(y - p)` summed in DuckDB and the step solved by Gaussian elimination. Every fit stopped in 11 to 13 steps with a largest change below 1e-8, and a final gradient norm below 2e-11.
-- **Features:** the 17 registered ones, standardised on the training rows. The three gappy features (run-up, volatility, exit load) are never missing on a published idea in these weeks, so their flags are always 0 and their coefficients are 0.
+- **Features:** the 17 registered ones, standardised on the training rows. The three gappy features (run-up, volatility, exit load) are never missing on a published idea from 3 November on (0 of the training and evaluated rows), so their flags are always 0 and their coefficients are 0.
 - **Baseline:** built in this probe from its registration, as a cross-check of the baseline's own probe. A group is the item's Execution grade at the hour × the idea's one-coin margin × members, and each record idea counts towards the group of its own margin. The isotonic map is refitted for each Monday week of the idea hour and read as a step function. Its calibration rows have no 3 November floor (that is casual-v2's training rule); with one, the week of 9 November would have 5 days of ideas, under the 7 the baseline needs.
-- **The weight `a`:** the baseline chooses it from {5, 10, 20, 50, 100} on these weeks. All five were run; `a = 10` gave the lowest Brier over the development weeks here (0.22571 pooled), so it is shown below. The other weights change the gain by under 0.5M GP a day and pass in every week.
+- **The weight `a`:** the baseline chooses it from {5, 10, 20, 50, 100} on these weeks, and the choice is the baseline team's. All five were run. Figures are shown for `a = 10`, which gave the lowest calibrated Brier here (0.22571 pooled). The registration places the choice at the shrinkage step, and on `p0` before calibration `a = 5` is lowest by a hair (0.23314 against 0.23319), so which Brier decides is open. The other weights change the gain by under 0.5M GP a day and pass in every week.
 
 ## Development results (for information; they do not decide the gate)
 
@@ -101,8 +101,9 @@ The two largest terms work against each other: a wide margin in coins lowers the
 - The running-sum records match `paper.grade_sql` (counts, wins, losses, realised GP and the grade) for every item at three hours (9 November 00:00, 25 November 13:00, 10 December 23:00).
 - The 24-hour instant-buy volume matches picks-v2's `hour_volume` for every idea at 30 November 17:00.
 - Rescoring the picks at the policy's own 10% share reproduces `paper-v1`'s realised GP for all 13,434 of them before the matched-first reading is taken.
-- The test path was run once on development data (`--test-start 2026-12-07T00:00:00+00:00 --test-end 2026-12-11T00:00:00+00:00`, `a = 20`). It reproduced the development week of 7 December to every reported figure.
-- Runtime: 4 minutes 35 seconds for all five weights (about 20 seconds to build records and features).
+- The test path was run on development data twice. With `--test-start 2026-12-07T00:00:00+00:00 --test-end 2026-12-11T00:00:00+00:00` and `a = 20`, it reproduced the development week of 7 December to every reported figure. A rehearsal shaped like the test days, Saturday 5 to Thursday 10 December with `a = 10`, built two calibration maps (weeks of 30 November and 7 December) and gave a baseline to every idea. Its baseline estimates for 7 to 10 December matched the development run's for all 9,400 ideas.
+- Test mode refuses to run without `--alpha`. If the matched-first rescoring fails, it is recorded as not computed and the gate figures are still written.
+- Runtime: 3 minutes 42 seconds for all five weights in the final run (4 minutes 35 seconds in the first), about 20 seconds of it to build records and features.
 
 ## Test days (12 to 17 December): not yet run
 

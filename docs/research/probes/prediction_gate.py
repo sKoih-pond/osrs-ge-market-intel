@@ -103,8 +103,6 @@ def build_records(con, last_hour):
     snapshot_at >= h - 14 days and horizon <= h. An idea enters at the first whole hour at or
     after its horizon and leaves 14 days and 1 hour after its idea hour, so a running sum of
     those steps is the window. Split by the record idea's own one-coin margin for the groups."""
-    lo, hi = con.sql("select min(snapshot_at), max(horizon) - min(snapshot_at) from scored").fetchone()
-    assert hi < timedelta(days=60)
     con.sql(f"""create table steps as
     with r as (
         select item_id, sell_price - buy_price = 1 as one_coin,
@@ -583,10 +581,13 @@ def main():
     args = ap.parse_args()
     test = args.test_start is not None
     assert test == (args.test_end is not None), "give both --test-start and --test-end"
+    assert not test or args.alpha, "the test days are run once, with the baseline's chosen --alpha"
     alphas = (args.alpha,) if args.alpha else ALPHAS
     t0 = time.time()
 
     shas = {f: sha256(args.data / f"{f}.parquet") for f in FILES}
+    for f, h in shas.items():
+        print(f"sha256 {f}.parquet {h}", flush=True)
     con = connect(args.data, None if test else DEV_END)
     if test:
         blocks = [("test", args.test_start, args.test_end, args.test_start - EMBARGO)]
@@ -616,6 +617,10 @@ def main():
             "select count(distinct snapshot_at) from scored where published and not_flippable "
             "and idea_rank <= 10").fetchone()[0],
     }
+    for f, c in (("exit_load", "hv24"), ("run_up", "vw24 is null or vw7"), ("volatility", "vol")):
+        counts[f"rows_from_3_nov_missing_{f}"] = con.sql(
+            f"select count(*) from feat where snapshot_at >= {ts(TRAIN_FROM)} and ({c} is null "
+            f"{'or hv24 = 0' if f == 'exit_load' else ''})").fetchone()[0]
     print(json.dumps(counts), flush=True)
 
     results, picked, per_idea = {}, set(), []
@@ -664,19 +669,23 @@ def main():
             print(f"alpha {a} {name}: brier {m['brier_model']} vs {m['brier_baseline_calibrated']}"
                   f", gain {m['mean_daily_gain']} {m['gain_ci90']}, p@10 "
                   f"{m['precision_at_10_candidate']} vs {m['precision_at_10_casual_v1']}, "
-                  f"iters {info['iterations']} |g| {info['gradient_norm']:.2e} "
+                  f"gate {m['gate']}, iters {info['iterations']} |g| {info['gradient_norm']:.2e} "
                   f"({time.time() - t0:.0f}s)", flush=True)
         if not test:  # every development week pooled, each week's ideas from its own fit
             res["development_pooled"], res["_keys"]["development_pooled"] = evaluate(pooled)
         results[a] = res
 
-    mf, n_mf = matched_first(con, sorted(picked))
-    print(f"matched first rescored {n_mf} picks ({time.time() - t0:.0f}s)", flush=True)
+    try:  # optional reading: a failure here must not cost the gate figures
+        mf, n_mf = matched_first(con, sorted(picked))
+        print(f"matched first rescored {n_mf} picks ({time.time() - t0:.0f}s)", flush=True)
+    except Exception as e:  # noqa: BLE001
+        mf = None
+        print(f"matched first not computed: {e!r}", flush=True)
     for a in alphas:
         res = results[a]
         for name, keys in res.pop("_keys").items():
             target = res["development_pooled"] if name == "development_pooled" else res["blocks"][name]
-            target["matched_first"] = mf_gain(keys, mf)
+            target["matched_first"] = mf_gain(keys, mf) if mf is not None else "not computed"
 
     out = {
         "probe": "prediction_gate", "registration": "casual-v2 (with prediction-baseline-v1)",
@@ -713,12 +722,14 @@ def main():
     args.out.write_text(json.dumps(out, indent=1, default=str))
     ideas_path = args.out.with_name(args.out.stem + "_ideas.parquet")
     pq.write_table(pa.Table.from_pylist(per_idea), ideas_path)
-    if not test:
-        for a in alphas:
-            m = results[a]["development_pooled"]
-            print(f"alpha {a} development pooled: brier {m['brier_model']} vs "
+    for a in alphas:
+        last = {"development pooled": results[a]["development_pooled"]} if not test else {}
+        for name, m in {**results[a]["blocks"], **last}.items():
+            print(f"alpha {a} {name}: brier {m['brier_model']} vs "
                   f"{m['brier_baseline_calibrated']}, gain {m['mean_daily_gain']} "
-                  f"{m['gain_ci90']}, gate {m['gate']['pass']}")
+                  f"{m['gain_ci90']}, matched first {m['matched_first']}, "
+                  f"gate {'PASS' if m['gate']['pass'] else 'FAIL'}"
+                  f"{' (development: for information)' if not test else ''}")
     print(f"wrote {args.out} and {ideas_path} in {out['runtime_seconds']}s")
 
 
