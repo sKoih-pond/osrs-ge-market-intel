@@ -1,6 +1,6 @@
 # Registration: prediction-baseline-v1 (the chance that an idea makes money)
 
-Written 19 December 2026 at about 08:25 UTC, before any figure from the test days was computed. Nothing below changes after the test days are read. A change needs a new registration with new, later test days (ADR-0010).
+Written 19 December 2026 at 08:19 UTC, before any figure from the test days was computed. Nothing below changes after the test days are read. A change needs a new registration with new, later test days (ADR-0010).
 
 ## Why
 

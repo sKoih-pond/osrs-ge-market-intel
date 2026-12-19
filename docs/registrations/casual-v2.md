@@ -1,6 +1,6 @@
 # Registration: casual-v2 (a model of the chance of profit, ranked by a cautious expected GP)
 
-Written 19 December 2026 at about 08:25 UTC, in ADR-0010's format, before any figure from the test days was computed. Changing anything after results are seen needs a new registration with new, later test days.
+Written 19 December 2026 at 08:19 UTC, in ADR-0010's format, before any figure from the test days was computed. Changing anything after results are seen needs a new registration with new, later test days.
 
 - **Policy:** `casual-v2`, a candidate only. Nothing on the site changes: `casual-v1` stays published whatever the result. A pass earns a shadow week (scores logged, not shown) under a later registration; a fail is published as a negative result on the methodology page.
 
