@@ -68,6 +68,16 @@ def connect(folder: Path) -> duckdb.DuckDBPyConnection:
     return con
 
 
+def connect_tables(prices, publish_runs, official=None) -> duckdb.DuckDBPyConnection:
+    """A connection over in-memory Arrow tables of the same three inputs (tests)."""
+    con = duckdb.connect()
+    con.sql("set TimeZone = 'UTC'")
+    for name, table in ((PRICES, prices), (PUBLISH_RUNS, publish_runs), (OFFICIAL, official)):
+        if table is not None:
+            con.register(name, table)
+    return con
+
+
 def data_end(con: duckdb.DuckDBPyConnection) -> datetime:
     """End of the newest bucket in the prices."""
     return con.sql(f"select max(bucket_start) + interval 5 minute from {PRICES}").fetchone()[0]
