@@ -42,6 +42,7 @@ def test_hourly_run_succeeds(run):
         "build_snapshot": "success",
         "publish": "built",  # no deploy outside the scheduled workflow
         "score_paper": "success",  # nothing to score yet: no idea's horizon has closed
+        "shadow_casual_v2": "success",  # no record yet: logged as unavailable, never a failure
         "check_duplicates": "success",
         "compact_daily": "success",
         "maintain": "success",

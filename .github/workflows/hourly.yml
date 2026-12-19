@@ -60,6 +60,8 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ vars.GE_DEPLOY_ENABLED == 'true' && secrets.CLOUDFLARE_API_TOKEN || '' }}
           GE_DEPLOY: ${{ vars.GE_DEPLOY_ENABLED == 'true' && '1' || '0' }}
           GE_GUARD_ACK_RUN_ID: ${{ vars.GE_GUARD_ACK_RUN_ID }}
+          # casual-v2's shadow week: `off` stops the task, no code change (docs/runbook.md).
+          GE_SHADOW_CASUAL_V2: ${{ vars.GE_SHADOW_CASUAL_V2 }}
           END: ${{ inputs.end }}
           FORCE: ${{ inputs.force && '--force' || '' }}
         run: uv run ge-intel hourly ${END:+--end "$END"} $FORCE
