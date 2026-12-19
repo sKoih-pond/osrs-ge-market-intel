@@ -255,4 +255,5 @@ def test_a_new_scorer_version_scores_beside_the_old_rows(tmp_path, monkeypatch):
 def test_scoring_runs_last_so_a_fault_skips_no_maintenance():
     from ge_intel import tasks
 
-    assert list(tasks.REGISTRY)[-1] == "score_paper"
+    # Only casual-v2's shadow comes after it, and that task cannot fail the run (test_shadow.py).
+    assert list(tasks.REGISTRY)[-2:] == ["score_paper", "shadow_casual_v2"]

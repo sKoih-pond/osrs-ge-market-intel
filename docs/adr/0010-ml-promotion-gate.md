@@ -4,6 +4,8 @@
 - **Date:** 2026-10-20
 - **Decided by:** Sylvester (kickoff decision 7)
 
+> **casual-v2's shadow week (2026-12-19):** `casual-v2` passed its gate on 19 December (`docs/evidence/prediction_gate.md`). Its shadow week is registered in `docs/registrations/casual-v2-shadow.md`: the frozen artefact is scored every published hour by the fail-soft task `shadow_casual_v2` and logged to `gold/shadow_scores`, not shown; the repository variable `GE_SHADOW_CASUAL_V2=off` is the switch back (`docs/runbook.md`).
+
 ## Context
 
 After a 2% tax and a typical 1.5% to 2% spread, a model can look good on error metrics and still lose money. Looking at test results and then choosing the rule invites self-deception. About 20 days of post-switch data exist at kickoff; meaningful post-switch evaluation needs roughly 8 to 12 weeks.
