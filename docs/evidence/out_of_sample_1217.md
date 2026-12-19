@@ -1,6 +1,6 @@
 # A second out-of-sample look: `picks-v2` and the Execution grade on 12 to 17 December
 
-Run on 19 December 2026, read only, from a local copy of the lake pulled at 08:17 UTC (data to 19 December 08:00 UTC). The price data is CC BY-NC-SA 3.0 (ADR-0013) and stays out of git. The figures here are totals or paper-record results; no prices are reproduced. Each figure comes from the probes listed under Method.
+Run on 19 December 2026, read only, from a local copy of the lake pulled at 08:17 UTC (data to 19 December 08:00 UTC). The price data is CC BY-NC-SA 3.0 (ADR-0013) and stays out of git. The figures here are totals or paper-record results; no prices are reproduced. Each figure comes from the probes listed under Method, and was then recomputed with separate code that does not ship (see Independent check).
 
 ## Why
 
@@ -76,7 +76,7 @@ GP per hour of the sheet (up to four members and two free-to-play picks that are
 | Not eligible: no 24 h run-up | 86,375 | 73,404 to 100,056 | +28,690 (99.5%) | 139,119 | -177,974 | -331,185 | 10.9% | 6.0% |
 | Not eligible: liquid buys | 54,744 | 25,281 to 86,846 | -2,941 (37%) | 114,325 | -392,816 | -440,155 | 21.2% | 6.5% |
 
-137 of the 144 hours had a sheet; the other 7 have no ideas in the record at all (see Limits). `picks-v2` was better on 2 days, worse on 3, and the same on 1.
+137 of the 144 hours had a sheet; in the other 7 the hourly build produced no ideas at all (see Limits). `picks-v2` was better on 2 days, worse on 3, and the same on 1.
 
 **`picks-v2` against the five criteria on these days:**
 
@@ -148,6 +148,29 @@ Graded once a day at 00:00 UTC instead (the paper record's main tables), the ord
 
 **Grade A's wider-margin ideas are still under the 30% line, taken together.** On the daily grade, grade A ideas that are not one-coin kept 27.6% of their promise over the six days (32.8% on 12 and 13 December, 24.7% on 14 to 17 December), against 36.4% over 3 November to 3 December and 27.3% in its last week. The one-coin ideas kept 90.0% and made 51% of grade A's result. The watch item in `paper_record.md` has not gone away.
 
+## Independent check
+
+After the note was first written, every figure in part (a) except the run-up and liquid-buys rows, and every figure in part (b), was recomputed by a second reader with separate code that does not reuse the probes. That code is scratch work and is not in the repository.
+
+- **How.**
+  - The sheets were picked straight from the definitions in `paper.picks_sql` and `grade_sql` and the pre-registration, from the same four sealed files (same SHA-256s as above).
+  - Matched first and the two late readings were scored by a separate scorer. Before it was used, it was run under `paper-v1` on all 1,194 picked rows and equalled the record's realised GP and entry time on every one (0 differ).
+  - The Execution grade was computed with a separate range join, not by running `grade_sql` hour by hour.
+  - The day-block bootstrap was counted exactly, over all 6^6 = 46,656 ways to draw six days, instead of the evaluator's 2,000 random draws.
+- **Result.** Every figure recomputed matches the tables above at the precision shown: GP per hour, matched first, worst 5% and worst sheet, sheets that lost, top item share, the per-day table, the 11 differing hours (7 for and 4 against `picks-v2` under `paper-v1`; 3, 7 and 1 even under matched first), the Steel bar and Ardeaglais teleport hours, the late readings, the prospects hours, the exit load under 2% row, and every grade table in part (b), hourly, daily, published and by day. The seven empty hours were confirmed as described under Limits.
+- **The one difference is the bootstrap, and neither side is wrong.** The evaluator samples 2,000 draws with a fixed seed; the exact count is the same statistic without sampling. At 2,000 draws and a share near a third, one standard error is about 1.1 points, so the gaps below are sampling noise. The tables above keep the evaluator's figures, the same evaluator as the holdout; the exact ones are:
+
+  | Figure | Evaluator (2,000 draws) | Exact (46,656 draws) |
+  |---|---:|---:|
+  | `picks-v2` better than `picks-v1` (criterion 1) | 33.3% | 33.8% |
+  | `picks-v1` 90% range | 34,584 to 81,709 | 34,584 to 81,157 |
+  | `picks-v2` 90% range | 31,858 to 80,667 | 31,875 to 80,651 |
+  | Exit load under 2% better than `picks-v1` | 34% | 33.5% |
+
+  Criterion 1 is not met either way.
+- **Criterion 3 does not rest on how the worst 5% is counted.** The evaluator takes the worst 6 of 137 sheets. Taking the worst 7 (rounding 5% up), or the worst 5% of all 144 hours with an empty hour as 0, gives -335,626 for `picks-v1` and -353,233 for `picks-v2`: still not met.
+- **Not recomputed:** the run-up and liquid-buys rows of the first table. They were not eligible and change no verdict, but the pointer to the run-up filter under What this shows rests on the evaluator's figures alone.
+
 ## What this shows
 
 - **`picks-v2` did not repeat its holdout result on these six days.** It was 1,384 GP per hour behind `picks-v1` (2.4%), better in a third of the resamples, lower under matched first and worse in its worst 5% of sheets. It fails three of the five criteria here, where it passed all five on the holdout.
@@ -157,8 +180,8 @@ Graded once a day at 00:00 UTC instead (the paper record's main tables), the ord
 
 ## Limits
 
-- **Six days, 137 idea hours.** 7 of the 144 hours (14 December 01:00, 07:00 and 15:00, 15 December 10:00, 16 December 12:00 and 14:00, 17 December 12:00) have no ideas in the pulled record, although the task log holds 144 successful publish runs for the window. They count as 0 for both rules, as the pre-registered measure says, so they lower both GP per hour figures alike and do not change the difference. The cause was not looked into here.
-- **Few days for a bootstrap.** The day-block bootstrap has only six blocks to draw from, so its share of resamples moves in large steps, and per-day figures rest on 21 to 24 sheets.
+- **Six days, 137 idea hours.** 7 of the 144 hours (14 December 01:00, 07:00 and 15:00, 15 December 10:00, 16 December 12:00 and 14:00, 17 December 12:00) have no ideas. The task log shows why they are empty rather than missing: in each, the hourly snapshot build succeeded but logged 0 ideas, with every row at Data grade C, and the publish run succeeded with 0 ideas published. The snapshot and the scored record both hold the same 137 idea hours (96,256 idea rows), and no idea row is left unscored. So these are hours with no sheet, not hours with an unscored sheet. They count as 0 for both rules, as the pre-registered measure says, so they lower both GP per hour figures alike and do not change the difference. Why every row was graded C in those hours is not in the pulled record (the snapshot keeps idea rows only), and was not looked into here.
+- **Few days for a bootstrap.** The day-block bootstrap has only six blocks to draw from, so its share of resamples moves in large steps (there are only 6^6 = 46,656 possible draws; see Independent check), and per-day figures rest on 21 to 24 sheets.
 - **Paper only.** Every result is the `paper-v1` simulation (the 10% queue share) or its matched-first reading. Neither is a real fill; the manual-trade log is the test of which is closer.
 - **The prospects sheets of 13 and 15 December fall in the window.** They were scored like any other hour and do not change the result.
 - **Read after the fact.** The rules were fixed before the window opened, but this note was written after it closed. The run-up filter's result on these days is a third look at the same idea, not a pre-registered test.
