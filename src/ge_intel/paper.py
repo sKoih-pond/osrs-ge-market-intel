@@ -12,6 +12,7 @@ Everything runs in DuckDB over four relations the caller registers on the connec
 from __future__ import annotations
 
 import csv
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from ge_intel.timegrid import iso, sql_ts
 
 SCORER_VERSION = "paper-v1"
 GRADE_VERSION = "exec-grade-v1"
+ACCURACY_VERSION = "accuracy-v1"
 PUBLISHED_RANK = 100  # the page lists the top 100 ideas
 UNPUBLISHED_START = timedelta(minutes=45)  # an hour that never went live: its AT4 deadline
 TAX_RATE_BP = 200  # ADR-0007, 2% since 29 May 2025; every scored idea is after that
@@ -741,6 +743,10 @@ def record_documents(
     summary["weeks"] = [
         {"week_start": iso(w[0]), **dict(zip(keys, w[1:], strict=True))} for w in weeks
     ]
+    try:
+        summary["accuracy"] = accuracy_figures(con)
+    except Exception as exc:  # optional: a fault here leaves the rest of the page as it is
+        print(json.dumps({"event": "paper_accuracy_unavailable", "error": repr(exc)}), flush=True)
     rows = (
         con.sql(
             """select snapshot_at, idea_rank as rank, item_id, name, buy_price, sell_price,
@@ -760,3 +766,39 @@ def record_documents(
         days[key]["ideas"].append(r)
     summary["days"] = sorted(days)
     return summary, days
+
+
+ACCURACY_SQL = """
+    count(*) as ideas,
+    count(*) filter (where bought_qty > 0) as filled,
+    round(100 * count(*) filter (where bought_qty > 0) / count(*), 1) as fill_rate_percent,
+    round(100 * count(*) filter (where realised_gp > 0) / count(*), 1) as profit_rate_percent,
+    round(100 * count(*) filter (where outcome = 'win')
+        / nullif(count(*) filter (where bought_qty > 0), 0), 1) as win_rate_of_filled_percent,
+    count(*) filter (where idea_rank <= 10) as top10_ideas,
+    round(100 * count(*) filter (where idea_rank <= 10 and realised_gp > 0)
+        / nullif(count(*) filter (where idea_rank <= 10), 0), 1) as top10_profit_rate_percent,
+    cast(round(avg(abs(coalesce(realised_gp, 0) - promised_gp))) as bigint) as promise_mae_gp,
+    round(median(100 * coalesce(realised_gp, 0) / promised_gp) filter (where promised_gp > 0), 1)
+        as median_kept_percent
+"""
+
+
+def accuracy_figures(con: duckdb.DuckDBPyConnection) -> dict | None:
+    """How often the published ideas paid off and how far each missed its promise
+    (`accuracy-v1`, docs/methodology/paper_record.md), over the view `pub` that
+    `record_documents` registers: in all, and per UTC week from Monday. None when it is empty."""
+    overall = con.sql(f"select {ACCURACY_SQL} from pub")
+    keys = overall.columns
+    values = overall.fetchone()
+    if not values[0]:
+        return None
+    weeks = con.sql(
+        f"select date_trunc('week', snapshot_at) as week_start, {ACCURACY_SQL} "
+        "from pub group by 1 order by 1"
+    ).fetchall()
+    return {
+        "definitions_version": ACCURACY_VERSION,
+        "overall": dict(zip(keys, values, strict=True)),
+        "weeks": [{"week_start": iso(w[0]), **dict(zip(keys, w[1:], strict=True))} for w in weeks],
+    }

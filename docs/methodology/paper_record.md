@@ -34,6 +34,20 @@ Ideas name a price; the Execution grade says whether that kind of idea has held 
 
 The 30% line was one of four candidate rules tried on a first, uncorrected scoring of the same weeks, so it is not fully out of sample; `docs/evidence/paper_record.md` shows how steady the gap between A and C was week by week, which is the evidence. The 30-idea floor is an operating rule.
 
+## Accuracy figures (`accuracy-v1`)
+
+The methodology page's "How accurate the ideas are" table (`paper.json` `accuracy`, contract 1.1.0, from 19 December 2026). It is computed from the same rows as the rest of `paper.json`: published ideas, not on the not-flippable list, whose horizon has passed. The figures are given over all of them (`overall`) and per UTC week from Monday (`weeks`, by the hour the idea was published). Percents are rounded to one decimal, half away from zero; a figure with nothing to divide by is null.
+
+- `ideas`: the count. `filled`: those with `bought_qty > 0`.
+- `fill_rate_percent`: `100 x filled / ideas`.
+- `profit_rate_percent`: `100 x (ideas with realised_gp > 0) / ideas`. An idea that bought nothing counts as no profit.
+- `win_rate_of_filled_percent`: `100 x (outcome = win) / filled`; null when nothing filled.
+- `top10_ideas`: ideas with `idea_rank <= 10`. `top10_profit_rate_percent`: the share of them with `realised_gp > 0` (precision at 10); null when there are none.
+- `promise_mae_gp`: the mean of `|realised_gp - promised_gp|` over all ideas, rounded to whole GP (the mean absolute error of the promise).
+- `median_kept_percent`: the median of `100 x realised_gp / promised_gp` over ideas with `promised_gp > 0`, an idea that bought nothing keeping 0; the mean of the two middle values when the count is even. It differs from `share_kept_percent`, which divides the summed realised GP by the summed promise, so a few large ideas can move that one but not this.
+
+These are figures of the simulation (`paper-v1`, at most 10% of the trades at the idea's price), with the biases below. A forecast of each idea's chance of profit (ADR-0009's Prediction dimension) is measured separately and is not published yet.
+
 ## The manual-trade sheet (`picks-v2`)
 
 Kickoff decision 12's manual-trade log needs ideas to try in game. `ge-intel paper picks` lists them from one hour of ideas, each item graded at that hour as the page grades it, so the same data always gives the same sheet:
