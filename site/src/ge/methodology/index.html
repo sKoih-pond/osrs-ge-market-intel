@@ -33,6 +33,17 @@
         </table>
       </div>
     </section>
+    <section aria-labelledby="accuracy-h">
+      <h2 id="accuracy-h">How accurate the ideas are</h2>
+      <p class="note">How often a published idea would have paid off, and how far its result landed from what its card promised: the share that bought anything, the share that made money (in all, and among the top 10 of each hour), the middle idea's share of its promise kept, and the average gap between result and promise. Each heading links to its exact definition. Like the rest of this page it is a simulation (scorer paper-v1, taking at most 10% of the trades at the idea's price), not a record of real trades. A forecast of each idea's chance of making money (the Prediction dimension of ADR-0009) is being measured separately and is not shown yet.</p>
+      <p id="accuracy-none" class="note" hidden>These figures are not available yet.</p>
+      <div class="scroll" tabindex="0" role="region" aria-labelledby="accuracy-h">
+        <table id="accuracy">
+          <thead><tr><th scope="col">Week</th><th scope="col"><a href="#def-f-ideas">Ideas</a></th><th scope="col"><a href="#def-fill-rate">Filled</a></th><th scope="col"><a href="#def-profit-rate">Made money</a></th><th scope="col"><a href="#def-top10">Top 10 made money</a></th><th scope="col"><a href="#def-median-kept">Median kept</a></th><th scope="col"><a href="#def-promise-mae">Average miss (GP)</a></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
     <section aria-labelledby="trace-h">
       <h2 id="trace-h">Trace an idea</h2>
       <p class="note">Pick an hour to see each idea it published and what happened to it. Every day with scored ideas is here; an idea is scored once its 24 hours are over. A rank missing from an hour was an item that cannot be re-sold as bought (the Old school bond, until 4 December), which the record leaves out.</p>
@@ -64,6 +75,16 @@
         <dd>The idea's net GP as published on its card: net margin times the quantity, as if every item bought and sold at the listed prices.</dd>
         <dt id="def-f-kept">Share of the promise kept (Kept)</dt>
         <dd>Realised over promised, ideas that bought nothing included. Below zero means the ideas lost GP in all.</dd>
+        <dt id="def-fill-rate">Filled</dt>
+        <dd>The share of ideas whose buy offer filled at least partly, with the number of them.</dd>
+        <dt id="def-profit-rate">Made money</dt>
+        <dd>The share of ideas that ended with more GP than they started with after tax. An idea that bought nothing counts as not making money. In brackets, the same share of the ideas that filled.</dd>
+        <dt id="def-top10">Top 10 made money</dt>
+        <dd>The share of ideas ranked 1 to 10 in their hour that made money, with how many such ideas there were: how often the ideas at the top of the page paid off.</dd>
+        <dt id="def-median-kept">Median kept</dt>
+        <dd>Each idea's realised GP as a share of its promise, then the middle of those shares (the mean of the two middle ones when the count is even). Ideas that promised nothing are left out; an idea that bought nothing kept 0%. Unlike Kept above, which adds up all the GP first, it says what a typical idea kept, so a few large results cannot move it.</dd>
+        <dt id="def-promise-mae">Average miss</dt>
+        <dd>The gap between each idea's realised and promised GP, counted the same whether it made more or less, averaged over all ideas and rounded to whole GP.</dd>
       </dl>
     </section>
     <section id="rules" aria-labelledby="rules-h">

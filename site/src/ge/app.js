@@ -199,6 +199,31 @@ function kept(x) {
   return x === null ? "nothing promised" : `${x}%`;
 }
 
+function weekOf(iso) {
+  return utc(iso).replace(/, 00:00 UTC$/, "");
+}
+
+// The accuracy figures (contract 1.1.0, `accuracy-v1`): one row for all weeks, then each week.
+function pct(x, none) {
+  return x === null ? none : `${x.toFixed(1)}%`;
+}
+
+function accuracyRow(label, a) {
+  return el(
+    "tr",
+    {},
+    el("th", { scope: "row", text: label }),
+    el("td", {}, amount(a.ideas)),
+    el("td", {}, `${pct(a.fill_rate_percent)} (`, amount(a.filled), ")"),
+    el("td", { text: `${pct(a.profit_rate_percent)} (${pct(a.win_rate_of_filled_percent, "none")} of filled)` }),
+    a.top10_ideas
+      ? el("td", {}, `${pct(a.top10_profit_rate_percent)} of `, amount(a.top10_ideas))
+      : el("td", { text: "none in the top 10" }),
+    el("td", { text: pct(a.median_kept_percent, "nothing promised") }),
+    el("td", {}, amount(a.promise_mae_gp)),
+  );
+}
+
 const OUTCOME = { win: "won", loss: "lost", flat: "broke even", no_fill: "bought nothing" };
 
 function traceRow(i) {
@@ -241,7 +266,7 @@ async function methodologyPage() {
         ? "No published idea has been scored yet: an idea is scored once its 24 hours are over."
         : "The record could not be read this hour. It will be back with the next update.";
       asof.textContent = why;
-      for (const id of ["all-h", "weeks-h", "trace-h"]) document.getElementById(id).closest("section").hidden = true;
+      for (const id of ["all-h", "weeks-h", "accuracy-h", "trace-h"]) document.getElementById(id).closest("section").hidden = true;
       return;
     }
     asof.textContent =
@@ -263,7 +288,7 @@ async function methodologyPage() {
         el(
           "tr",
           {},
-          el("th", { scope: "row", text: utc(w.week_start).replace(/, 00:00 UTC$/, "") }),
+          el("th", { scope: "row", text: weekOf(w.week_start) }),
           el("td", {}, amount(w.ideas)),
           el("td", {}, amount(w.filled)),
           el("td", {}, amount(w.wins)),
@@ -274,6 +299,16 @@ async function methodologyPage() {
         ),
       ),
     );
+    const acc = record.accuracy; // absent before contract 1.1.0, or when it could not be computed
+    if (acc) {
+      document.querySelector("#accuracy tbody").replaceChildren(
+        accuracyRow("All weeks", acc.overall),
+        ...acc.weeks.slice().reverse().map((w) => accuracyRow(weekOf(w.week_start), w)),
+      );
+    } else {
+      document.getElementById("accuracy").closest(".scroll").hidden = true;
+      document.getElementById("accuracy-none").hidden = false;
+    }
     let day = null;
     let wanted = null; // the day the latest request is for: an older response is dropped
     const showHour = () => {
