@@ -1,6 +1,6 @@
-# The casual-v2 gate: a model of the chance of profit against casual-v1's own order (draft)
+# The casual-v2 gate: a model of the chance of profit against casual-v1's own order
 
-Draft of 19 December 2026. Development weeks only; the test days have not been run. Read only, from a local copy of the record with every idea's 24 hours closed before 12 December 2026 00:00 UTC. The price data is CC BY-NC-SA 3.0 (ADR-0013) and stays out of git; the figures here are totals and rates only.
+19 December 2026. Development weeks were read from a local copy of the record with every idea's 24 hours closed before 12 December 2026 00:00 UTC; the six test days were run once, at the end, on a sealed copy ("Test days" below). Read only throughout. The price data is CC BY-NC-SA 3.0 (ADR-0013) and stays out of git; the figures here are totals and rates only.
 
 Registrations: `docs/registrations/casual-v2.md` and `docs/registrations/prediction-baseline-v1.md`, both written at 08:19 UTC on 19 December. Probe: `docs/research/probes/prediction_gate.py`.
 
@@ -13,7 +13,7 @@ It passes only if both hold on six test days it has never seen (12 to 17 Decembe
 1. **It makes more GP than `casual-v1`'s top 10, by enough that luck is an unlikely reason.** Each day, add up the realised GP of the candidate's 10 picks in every hour and take away the same for `casual-v1`'s top 10. Resample the six days 2,000 times (seed 20261219) and take the 90% range of the mean daily gain. The bottom of that range must be above 0.
 2. **Its chances are at least as accurate as the simple baseline's.** The Brier score (the mean squared gap between `p` and what happened) must be no worse than that of `prediction-baseline-v1`, the item's own win rate shrunk towards its group's and then calibrated.
 
-Six days is little evidence, so "not proven" is the likely result, and it will be reported as such. Nothing on the site changes either way: a pass earns a shadow week under a later registration.
+Six days is little evidence, so "not proven" was the expected result before the run, and a fail would have been reported as such. Nothing on the site changes either way: a pass earns a shadow week under a later registration.
 
 ## Method (as registered, and how the probe reads it)
 
@@ -118,19 +118,66 @@ An independent check and a review of the probe found two faults and one reading 
 
 One reading is kept as registered: the baseline's map is fitted for each week, so its map for 14 to 17 December uses ideas from 12 and 13 December, which the candidate's single fit does not.
 
-## Test days (12 to 17 December): not yet run
+## Test days (12 to 17 December): the gate passes
 
-The maintainer runs this once, with the weight the baseline chose on the development weeks, from the repository root:
+Run once on 19 December 2026 at 09:29 UTC, from commit `34144df` of this branch, with `a = 10` (the baseline's development choice). The input was the sealed copy of the record: the whole record pulled read-only at 08:17 UTC and scored to 18 December 07:00. Both registrations were committed at 08:19 UTC (`74cdc1d`) and merged to main at 08:28 UTC (`57294a9`), before this run. The model was fitted once:
+- **training rows:** 85,380 published ideas, horizon at or before 11 December 00:00;
+- **convergence:** 10 Newton steps, final gradient norm 7.5e-12.
+
+The test days have 137 published hours, 13,700 ideas. Seven hours of the 144 never went live. The Old school bond did not appear.
+
+| Gate condition | Candidate | `casual-v1` / baseline | Verdict |
+|---|---|---|---|
+| 1. Mean daily gain, top 10 per hour | +31,917,231 GP a day | 90% interval +24,077,220 to +39,175,009 | **pass** (lower end above 0) |
+| 2. Brier, published ideas | 0.21889 | 0.22365 (calibrated baseline) | **pass** (no worse) |
+
+**`casual-v2` passes the registered gate.**
+
+Daily gain, candidate minus `casual-v1`, in GP:
+
+| Day | Candidate's 10 | `casual-v1`'s 10 | Gain |
+|---|---|---|---|
+| 12 Dec | +7,764,499 | -22,782,005 | +30,546,504 |
+| 13 Dec | +2,597,488 | -43,108,596 | +45,706,084 |
+| 14 Dec | +5,694,571 | -16,615,987 | +22,310,558 |
+| 15 Dec | +1,287,013 | -36,410,114 | +37,697,127 |
+| 16 Dec | +8,672,271 | -5,380,316 | +14,052,587 |
+| 17 Dec | +3,496,789 | -37,693,738 | +41,190,527 |
+
+Secondary measures, published ideas:
+- **Precision at 10:** 0.637 for the candidate, 0.401 for `casual-v1`. They share 31.9% of their picks.
+- **AUC:** 0.698 for the model, 0.679 for the baseline. **Log loss:** 0.625 against 0.637.
+- **Calibration:** every model band with at least 200 ideas sits within 2.7 points of its observed rate. The largest gap is 0.4 to 0.5, with mean `p` 0.453 against 0.479 observed.
+- **Matched first** (the generous fill reading): a gain of +10,814,750 GP a day (90% interval +5,289,065 to +15,988,862). The gain is smaller, but it is still above 0.
+- **Interval coverage:** not applicable; the candidate gives no interval.
+
+**What the pass means, and what it does not.**
+- **Where the gain comes from:** it comes mostly from leaving out ideas that lose. `casual-v1`'s top 10 lost about 27.0M GP a day on paper over these six days, while the candidate's 10 made about +4.9M. The candidate does not find big winners. It mostly avoids ideas with a wide margin for their price. Its two largest weights are on the margin in coins (wider, less likely to pay off) and the buy price (dearer, more likely). Together they act much like the margin as a share of the price.
+- **Limits:**
+  - Six day-blocks are few, although every one of them favoured the candidate, as did all 32 development days.
+  - The outcome is `paper-v1`'s simulated fill, not real trades.
+- **The site does not change.** Under ADR-0010, a pass earns only a **shadow week**: `casual-v2` is computed every hour beside `casual-v1`, unpublished, under a new registration with new test days. Only after that can a ranking change be proposed.
+
+**Independent checks of this run:**
+- **Gain, interval and precision:** recomputed in separate code from the sealed `paper_scored.parquet`. The candidate's top-10 flags came from the probe's per-idea output; `casual-v1`'s top 10 and every realised GP came straight from the record. The daily gains, the mean (31,917,231), the 90% interval (24,077,220 to 39,175,009) and both precisions match exactly.
+- **Condition 2 against the registered baseline itself:** `docs/research/probes/prediction_baseline.py` (a separate implementation, blind-checked) gives 0.22367 on the same 13,700 ideas, against this probe's own baseline at 0.22365. The model's 0.21889 is lower than both, so the verdict does not depend on which baseline is used.
+- **The two baselines, idea by idea (development, `a = 10`):** they read "the group's rate" differently, so `p0` differs on individual ideas. This probe counts each record idea towards the group of its own margin; the baseline probe pools the whole records of the items whose idea at the hour is in the group. Their `p0` correlates at 0.9995, and their pooled Brier scores are 0.22571 and 0.22573. The registration's wording ("pooled `k / n` over every item's record in the group") fits the baseline probe's reading more closely. Its figures are the ones to quote for the baseline.
+
+The command, from the repository root:
 
 ```
 PYTHONPATH=src .venv/bin/python docs/research/probes/prediction_gate.py \
-  --data <folder with the four parquet files to 18 December> --out <out>/b_test.json \
-  --alpha <a> --test-start 2026-12-12T00:00:00+00:00 --test-end 2026-12-18T00:00:00+00:00
+  --data <sealed folder> --out <out>/b_test.json \
+  --alpha 10 --test-start 2026-12-12T00:00:00+00:00 --test-end 2026-12-18T00:00:00+00:00
 ```
 
-The model is fitted once, on published ideas whose horizon closed at or before 11 December 00:00. The baseline's map is refitted for each Monday week of the idea hour: 12 and 13 December use the map of the week of 7 December, and 14 to 17 December use the map of 14 December. The verdict is the `gate` of block `test`.
+Sealed inputs (SHA-256):
+- `paper_scored.parquet`: `c480ad82048d1dd9408fed77335aab4dc3c79c97c2284699f403a3e9ebbe1ca9` (1,026,690 rows)
+- `market_snapshot.parquet`: `28dd7002cbc92cd330a78737ff144fe5ea55ca7df4a242ec6d2bd235cb78b028`
+- `prices_5m.parquet`: `7d40b562388309df7df1fcdb09095b86d1533abec6a902454a9fe8e0d2a0bcbd` (30,170,713 rows)
+- `task_runs.parquet`: `4b33719bb35d1550b61011a026129c28e45c88af0a6a14385906f7eb38ca381e`
 
-## Inputs (SHA-256)
+## Development inputs (SHA-256)
 
 - `paper_scored.parquet`: `99dd65ae63d305d255ae8ab29e95129a0c9d0eb53d8dd41a197101f7752617a1` (909,032 rows)
 - `market_snapshot.parquet`: `ca3da68f830b6a525a64e2e82ee47dae9a4c1c1001e14e6a10dfa6a0d580b88c`
