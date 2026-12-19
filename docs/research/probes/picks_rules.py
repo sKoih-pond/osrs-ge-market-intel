@@ -14,8 +14,10 @@ picks are made, and rule SQL cannot read files.
 
 The sheet is the non-probe picks of one hour; probes (sell = buy + 1) are reported apart.
 
-usage: .venv/bin/python docs/research/probes/picks_rules.py <cand.parquet> [rules.json]
+usage: .venv/bin/python docs/research/probes/picks_rules.py <cand.parquet> [rules.json] [first last]
 prints one JSON object per rule; the first rule is the baseline every other is compared with.
+`first` and `last` (optional, ISO hours, both included) keep only the candidates of those hours and
+count every clock hour between them; without them the file's own first and last hours are used.
 """
 
 import json
@@ -50,17 +52,23 @@ FORBIDDEN = (
 HOURS = {}
 
 
-def connect(path):
+def connect(path, first=None, last=None):
     """Rules see only the columns known at the hour (view `feat`); outcomes are joined back after
     the picks are made, and file access is switched off before any rule SQL runs. GP per hour
-    counts every clock hour from the first to the last candidate hour, a sheetless hour as 0."""
+    counts every clock hour from the first to the last candidate hour (or of the window given), a
+    sheetless hour as 0."""
     from datetime import timedelta
 
     con = duckdb.connect()
     con.sql("set TimeZone = 'UTC'")
     con.sql(f"create table cand as select * from read_parquet('{path}')")
+    if first is not None:
+        con.sql(f"delete from cand where snapshot_at < timestamptz '{first}' "
+                f"or snapshot_at > timestamptz '{last}'")
     con.sql(f"create view feat as select {', '.join(ALLOWED)} from cand")
     lo, hi = con.sql("select min(snapshot_at), max(snapshot_at) from cand").fetchone()
+    if first is not None:
+        lo, hi = con.sql(f"select timestamptz '{first}', timestamptz '{last}'").fetchone()
     hours, h = [], lo
     while h <= hi:
         hours.append(h)
@@ -215,7 +223,7 @@ def compare(a, b, reps=2000, seed=11):
 
 
 def main():
-    con = connect(sys.argv[1])
+    con = connect(sys.argv[1], *sys.argv[3:5]) if len(sys.argv) > 4 else connect(sys.argv[1])
     rules = json.load(open(sys.argv[2])) if len(sys.argv) > 2 else []
     if not rules or rules[0].get("name") != BASELINE["name"]:
         rules = [BASELINE] + rules
