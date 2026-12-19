@@ -18,7 +18,9 @@ Readings of the registrations (each is printed in the output too):
 - The Old school bond (not-flippable list) is left out everywhere, as in every paper summary;
   casual-v1's top 10 is the hour's ten best-ranked flippable published ideas.
 - A group is the item's Execution grade at the hour x the idea's own one-coin margin x members;
-  a record idea counts towards the group of its own margin.
+  a record idea counts towards the group of its own margin, and an item's side (members or
+  free-to-play) is the one on its latest idea at or before the hour.
+- The isotonic map pools ideas with equal p0 before merging blocks.
 - The penalty is 0.5 * lambda * |b|^2 on the summed log loss (C = 1 / lambda).
 - Hourly returns are between consecutive clock hours that both traded; sd is the sample sd.
 - The baseline's isotonic map is fitted per Monday week of the idea hour, in both modes, and
@@ -136,7 +138,10 @@ def build_records(con, last_hour):
                      rows between unbounded preceding and current row))
     select item_id, one_coin, h, n::bigint n, k::bigint k, f::bigint f, r, p, l::bigint l, la
     from c where n > 0""")
-    con.sql("create table items as select item_id, bool_or(members) members from scored group by 1")
+    # members as of the hour: the flag on the item's latest idea at or before h (an item can
+    # change sides, and a flag from a later idea would look ahead)
+    con.sql("""create table mem as select item_id, snapshot_at, bool_or(members) members
+               from scored group by all""")
     con.sql(f"""create table item_h as
     select item_id, h, sum(n) n, sum(k) k, sum(f) f, sum(r) r, sum(p) p, sum(l) l, sum(la) la,
         case when sum(f) < {paper.GRADE_MIN_FILLED} then 'U' when sum(r) <= 0 then 'C'
@@ -144,7 +149,8 @@ def build_records(con, last_hour):
     from st group by item_id, h""")
     con.sql("""create table grp_h as
     select s.h, i.grade, s.one_coin, m.members, sum(s.n) n, sum(s.k) k, sum(s.l) l, sum(s.la) la
-    from st s join item_h i using (item_id, h) join items m using (item_id) group by all""")
+    from st s join item_h i using (item_id, h)
+    asof join mem m on m.item_id = s.item_id and m.snapshot_at <= s.h group by all""")
     con.sql("create table all_h as select h, sum(n) n, sum(k) k, sum(l) l, sum(la) la "
             "from st group by h")
 
@@ -359,15 +365,16 @@ def predict(beta, z):
 # --- the baseline's calibration: isotonic regression by pool-adjacent-violators -----------------
 
 def pav(pairs):
-    """Blocks of (lowest p0, mean y) from (p0, y) pairs; ties in p0 share a block."""
-    pairs = sorted(pairs)
-    blocks = []  # [x_low, sum_y, weight]
+    """Blocks of (lowest p0, mean y) from (p0, y) pairs; ties in p0 are pooled before any
+    merging, so they always share a block."""
+    agg = {}
     for x, y in pairs:
-        if blocks and blocks[-1][0] == x:
-            blocks[-1][1] += y
-            blocks[-1][2] += 1
-        else:
-            blocks.append([x, float(y), 1])
+        s = agg.setdefault(x, [0.0, 0])
+        s[0] += y
+        s[1] += 1
+    blocks = []  # [x_low, sum_y, weight]
+    for x in sorted(agg):
+        blocks.append([x, agg[x][0], agg[x][1]])
         while len(blocks) > 1 and blocks[-2][1] / blocks[-2][2] > blocks[-1][1] / blocks[-1][2]:
             x2, s2, w2 = blocks.pop()
             blocks[-1][1] += s2
@@ -702,10 +709,12 @@ def main():
             "pool and both rankings; casual-v1's top 10 is the ten best idea_rank among the hour's "
             "flippable published ideas.",
             "A group is the item's Execution grade at the hour x the idea's own one-coin margin x "
-            "members; record ideas count towards the group of their own margin. With an empty "
-            "group, m_g is the pooled rate at the hour.",
+            "members; record ideas count towards the group of their own margin, and an item's "
+            "side is the one on its latest idea at or before the hour. With an empty group, m_g "
+            "is the pooled rate at the hour.",
             "The baseline's isotonic map is fitted per Monday week of the idea hour (horizon "
-            "before the week, idea hour in the 21 days before), read as a step function.",
+            "before the week, idea hour in the 21 days before), pools equal p0 before merging, "
+            "and is read as a step function.",
             "Calibration rows have no 3 November floor; ideas with no record anywhere (the first "
             "day) have no p0 and are left out of the maps.",
             "Penalty 0.5 * lambda * |b|^2 on the summed log loss; the gradient norm includes it.",

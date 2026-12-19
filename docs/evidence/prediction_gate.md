@@ -17,13 +17,13 @@ Six days is little evidence, so "not proven" is the likely result, and it will b
 
 ## Method (as registered, and how the probe reads it)
 
-- **Pool:** each hour's published ideas. The Old school bond (the not-flippable list) is left out everywhere, as in every paper summary. In 577 development hours it sat in `casual-v1`'s top 10, so there `casual-v1`'s top 10 is its ten best-ranked flippable ideas (ranks 1 to 11). It never appears after 4 December, so the test days are not affected.
+- **Pool:** each hour's published ideas. The Old school bond (the not-flippable list) is left out everywhere, as in every paper summary. In 577 development hours it sat in `casual-v1`'s top 10, so there `casual-v1`'s top 10 is its ten best-ranked flippable ideas (ranks 1 to 11). It does not appear after 4 December in the development data; whether it returns in the test days will only be known from the test run itself.
 - **Weeks:** Monday-start UTC. The week of 10 November starts on Monday 9 November, so the five development weeks start on 9, 16, 23 and 30 November and 7 December. The last one has four days (7 to 10 December), as ideas from 11 December had not closed by 12 December.
 - **Training:** for a week starting at `W`, published ideas from 3 November whose horizon closed at or before `W - 24 hours` (9,306 rows for the first week, 73,580 for the last).
 - **Model:** L2 logistic regression with λ = 1.0 on the coefficients (`0.5 * λ * |b|^2` on the summed log loss), none on the intercept. Newton's method (IRLS), with `X'WX` and `X'(y - p)` summed in DuckDB and the step solved by Gaussian elimination. Every fit stopped in 11 to 13 steps with a largest change below 1e-8, and a final gradient norm below 2e-11.
 - **Features:** the 17 registered ones, standardised on the training rows. The three gappy features (run-up, volatility, exit load) are never missing on a published idea from 3 November on (0 of the training and evaluated rows), so their flags are always 0 and their coefficients are 0.
-- **Baseline:** built in this probe from its registration, as a cross-check of the baseline's own probe. A group is the item's Execution grade at the hour × the idea's one-coin margin × members, and each record idea counts towards the group of its own margin. The isotonic map is refitted for each Monday week of the idea hour and read as a step function. Its calibration rows have no 3 November floor (that is casual-v2's training rule); with one, the week of 9 November would have 5 days of ideas, under the 7 the baseline needs.
-- **The weight `a`:** the baseline chooses it from {5, 10, 20, 50, 100} on these weeks, and the choice is the baseline team's. All five were run. Figures are shown for `a = 10`, which gave the lowest calibrated Brier here (0.22571 pooled). The registration places the choice at the shrinkage step, and on `p0` before calibration `a = 5` is lowest by a hair (0.23314 against 0.23319), so which Brier decides is open. The other weights change the gain by under 0.5M GP a day and pass in every week.
+- **Baseline:** built in this probe from its registration, as a cross-check of the baseline's own probe. A group is the item's Execution grade at the hour × the idea's one-coin margin × members, and each record idea counts towards the group of its own margin. An item's side (members or free-to-play) is the one on its latest idea at or before the hour, so a later change of side is never read early. The isotonic map pools ideas with the same `p0` before it merges blocks, is refitted for each Monday week of the idea hour, and is read as a step function. Its calibration rows have no 3 November floor (that is casual-v2's training rule); with one, the week of 9 November would have 5 days of ideas, under the 7 the baseline needs.
+- **The weight `a`:** the baseline chooses it from {5, 10, 20, 50, 100} on these weeks, and the choice is the baseline team's. All five were run. Figures are shown for `a = 10`, which gave the lowest calibrated Brier here (0.22571 pooled, against 0.22586 for both `a = 5` and `a = 20`). The registration places the choice at the shrinkage step, and on `p0` before calibration `a = 5` is lowest by a hair (0.23314 against 0.23319), so which Brier decides is open. The other weights change the gain by under 0.5M GP a day and pass in every week.
 
 ## Development results (for information; they do not decide the gate)
 
@@ -63,8 +63,8 @@ All five weights, every development day pooled:
 | Band | n | Mean p | Observed |
 |---|---|---|---|
 | 0.0 to 0.1 | 513 | 0.079 | 0.055 |
-| 0.1 to 0.2 | 3,194 | 0.157 | 0.124 |
-| 0.2 to 0.3 | 7,280 | 0.257 | 0.254 |
+| 0.1 to 0.2 | 3,193 | 0.157 | 0.124 |
+| 0.2 to 0.3 | 7,281 | 0.257 | 0.254 |
 | 0.3 to 0.4 | 10,962 | 0.351 | 0.377 |
 | 0.4 to 0.5 | 12,449 | 0.451 | 0.472 |
 | 0.5 to 0.6 | 14,908 | 0.551 | 0.562 |
@@ -103,7 +103,16 @@ The two largest terms work against each other: a wide margin in coins lowers the
 - Rescoring the picks at the policy's own 10% share reproduces `paper-v1`'s realised GP for all 13,434 of them before the matched-first reading is taken.
 - The test path was run on development data twice. With `--test-start 2026-12-07T00:00:00+00:00 --test-end 2026-12-11T00:00:00+00:00` and `a = 20`, it reproduced the development week of 7 December to every reported figure. A rehearsal shaped like the test days, Saturday 5 to Thursday 10 December with `a = 10`, built two calibration maps (weeks of 30 November and 7 December) and gave a baseline to every idea. Its baseline estimates for 7 to 10 December matched the development run's for all 9,400 ideas.
 - Test mode refuses to run without `--alpha`. If the matched-first rescoring fails, it is recorded as not computed and the gate figures are still written.
-- Runtime: 3 minutes 42 seconds for all five weights in the final run (4 minutes 35 seconds in the first), about 20 seconds of it to build records and features.
+- Runtime: 4 minutes 44 seconds for all five weights in the final run (3 minutes 42 seconds and 4 minutes 35 seconds in earlier runs), about 20 seconds of it to build records and features.
+
+## Corrections after review
+
+An independent check and a review of the probe found two faults, both fixed before the figures above were taken:
+
+- **Tied `p0` in the isotonic map.** Ties were pooled only until a backward merge took the first of them into an earlier block; later ideas with the same `p0` then started a block of their own. Ties are common (every item with no record of its own gets its group's rate exactly), so the review counted up to 7,551 of a week's 15,840 baseline estimates that moved. The baseline's Brier moved by at most 0.00005 in any week and weight, and no verdict changed.
+- **An item's side read from the whole file.** The members flag of a group came from every idea of the item in the file, later ones included. One item changed side in development (from members to free-to-play on 30 November), so the old rule kept its record in the members groups after the change. In the test run the same rule could have read a change from the test days. The flag now comes from the item's latest idea at or before the hour; the development figures moved in the fifth decimal place at most.
+
+Two readings stay open for the baseline team, as written: `casual-v1`'s top 10 is filled from rank 11 where the bond held a place in ranks 1 to 10 (left at nine picks, the check put the pooled gain at 41.4M a day, not 44.2M), and the baseline's map for 14 to 17 December uses ideas from 12 and 13 December, which the candidate's single fit does not.
 
 ## Test days (12 to 17 December): not yet run
 
