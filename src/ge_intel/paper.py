@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import csv
 import json
+import math
+from bisect import bisect_right
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -675,6 +677,78 @@ def grades_from(record: pa.Table | None, as_of: datetime) -> dict[int, dict] | N
     con.register("scored", record)
     rows = con.sql(grade_sql(as_of)).to_arrow_table().to_pylist()
     return {r["item_id"]: r for r in rows}
+
+
+# --- The chance of profit (ADR-0009's Prediction dimension) ------------------------------------
+
+PREDICTION_VERSION = "prediction-baseline-v1"  # docs/registrations/prediction-baseline-v1.md
+PREDICTION_PARAMS = Path(__file__).parent / "seeds" / "prediction_baseline_v1.json"
+
+
+def prediction_params(path: Path = PREDICTION_PARAMS) -> dict:
+    """The frozen weight, map and bands (`scripts/build_prediction_params.py`)."""
+    return json.loads(path.read_text())
+
+
+def chance_map(params: dict, p0: float) -> float:
+    """p from p0 by the map's step rule: the block with the largest `lo` at or below p0, the
+    first block below them all, clipped."""
+    blocks = params["map"]["blocks"]
+    i = max(bisect_right([b["lo"] for b in blocks], p0) - 1, 0)
+    low, high = params["clip"]
+    return min(max(blocks[i]["p"], low), high)
+
+
+def band_of(p: float) -> str:
+    """One of ten equal bands of p, "0.0-0.1" to "0.9-1.0"; a band includes its lower edge."""
+    b = min(math.floor(p * 10), 9)
+    return f"{b / 10:.1f}-{(b + 1) / 10:.1f}"
+
+
+def predictions_from(
+    grades: dict[int, dict] | None, rows: list[dict], params: dict
+) -> dict[int, dict] | None:
+    """Each idea's chance of profit at the hour its `grades` were read for (`grades_from`), as
+    docs/methodology/prediction.md defines it. `rows` are the hour's snapshot rows: every idea of
+    the hour, not only the published ones, sets its group's rate. From the grade: n is
+    `ideas_scored` and k is `wins` (an idea wins exactly when its realised GP is above 0). An item
+    with no grade row has n = k = 0 and is unrated. None without grades."""
+    if grades is None:
+        return None
+    a = params["alpha"]
+    skip = set(not_flippable_ids())
+    out: dict[int, dict] = {}
+    pooled: dict[str, list[int]] = {}  # group -> [k, n] over the hour's ideas
+    for r in rows:
+        if not r["is_idea"] or r["item_id"] in skip:
+            continue
+        g = grades.get(r["item_id"]) or {}
+        n, k = g.get("ideas_scored") or 0, g.get("wins") or 0
+        grade = g.get("execution_grade") or "unrated"
+        coin = "one-coin" if r["sell_price"] - r["buy_price"] == 1 else "wider"
+        group = f"{grade}|{coin}|{'members' if r['members'] else 'f2p'}"
+        out[r["item_id"]] = {"n": n, "k": k, "grade": grade, "group": group}
+        totals = pooled.setdefault(group, [0, 0])
+        totals[0] += k
+        totals[1] += n
+    all_n = sum(g["ideas_scored"] for g in grades.values())
+    m_all = sum(g["wins"] for g in grades.values()) / all_n if all_n else None
+    bands = {b["band"]: b for b in params["bands"]}
+    for x in out.values():
+        k_g, n_g = pooled[x["group"]]
+        m = k_g / n_g if n_g else m_all
+        x["m_g"] = m
+        x["p0"] = None if m is None else (x["k"] + a * m) / (x["n"] + a)
+        x["p"] = x["band"] = None
+        if x["p0"] is not None:
+            x["p"] = chance_map(params, x["p0"])
+            x["band"] = band_of(x["p"])
+            x.update(
+                band_n=bands[x["band"]]["n"],
+                band_hit_rate=bands[x["band"]]["observed"],
+                band_p10_kept=bands[x["band"]]["p10_realised_over_promised"],
+            )
+    return out
 
 
 def _iso(value) -> str | None:
