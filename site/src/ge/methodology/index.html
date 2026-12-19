@@ -35,7 +35,7 @@
     </section>
     <section aria-labelledby="accuracy-h">
       <h2 id="accuracy-h">How accurate the ideas are</h2>
-      <p class="note">How often a published idea would have paid off, and how far its result landed from what its card promised: the share that bought anything, the share that made money (in all, and among the top 10 of each hour), the middle idea's share of its promise kept, and the average gap between result and promise. Like the rest of this page it is a simulation (scorer paper-v1, taking at most 10% of the trades at the idea's price), not a record of real trades. A forecast of each idea's chance of making money (the Prediction dimension of ADR-0009) is being measured separately and is not shown yet.</p>
+      <p class="note">How often a published idea would have paid off, and how far its result landed from what its card promised: the share that bought anything, the share that made money (in all, and among the top 10 of each hour), the middle idea's share of its promise kept, and the average gap between result and promise. Like the rest of this page it is a simulation (scorer paper-v1, taking at most 10% of the trades at the idea's price), not a record of real trades. Each card's forecast of its own chance of making money is explained <a href="#chance">below</a>.</p>
       <p id="accuracy-none" class="note" hidden>These figures are not available yet.</p>
       <p id="accuracy-key" class="note">Weeks are UTC weeks from Monday, as above. Each column heading links to its exact definition.</p>
       <div class="scroll" tabindex="0" role="region" aria-labelledby="accuracy-h">
@@ -44,6 +44,30 @@
           <tbody></tbody>
         </table>
       </div>
+    </section>
+    <section id="chance" aria-labelledby="chance-h">
+      <h2 id="chance-h">Chance of profit</h2>
+      <p class="note">Each idea's card gives its <a href="#def-chance">chance of profit</a>: how likely following the idea is to make money, with the record of similar ideas beside it. It is an estimate from the simulation on this page (scorer paper-v1), not from real trades, and it does not change the ranking: the ideas are still ordered by net GP.</p>
+      <ol class="rules">
+        <li><strong>The item's record.</strong> Its ideas of the last 14 days whose 24 hours are over, the same window as the Execution grade: how many there were, and how many made money.</li>
+        <li><strong>Similar ideas.</strong> This hour's ideas that share the item's Execution grade, a one-coin or a wider margin, and members or free-to-play. Their records together give a group rate.</li>
+        <li><strong>Pulled towards the group.</strong> (ideas that made money + 10 x the group rate) / (ideas + 10). A short record leans on its group, a long one on itself. A group with no record uses the rate of every item's record.</li>
+        <li><strong>Matched to what happened.</strong> A step map turns that into the share of such ideas that made money. It was fitted on the published ideas of the 21 days to 19 December 2026 08:00 UTC (parameters prediction-baseline-v1/2026-12-19), and is kept between 1% and 99%.</li>
+        <li><strong>Only with enough history.</strong> An item with fewer than 30 filled ideas in its 14 days (not rated for the Execution grade) shows "not enough history yet".</li>
+      </ol>
+      <p class="note">The method was registered before it was tested, then tested once on days it had never seen: the 13,700 ideas published from 12 to 17 December 2026 (UTC). Its <a href="#def-brier">Brier score</a> was 0.2237, against 0.2497 for always saying the average hit rate: a <a href="#def-skill">Brier skill</a> of 0.104, about 10% better than the average. In every <a href="#def-band">band</a> that held at least 200 of those ideas, the chance it gave was within 2.9 points of how often they made money. Thinner bands missed by more (up to 13.3 points), so each card shows its band's own count. Full method and results: <a href="https://github.com/sKoih-pond/osrs-ge-market-intel/blob/main/docs/methodology/prediction.md">how the chance of profit is worked out</a>.</p>
+      <dl class="defs">
+        <dt id="def-chance">Chance of profit</dt>
+        <dd>The estimated chance that the idea ends with more GP than it started with after tax, under the scoring rules below. An idea that buys nothing counts as not making money.</dd>
+        <dt id="def-band">Band, and similar ideas on a card</dt>
+        <dd>Ten bands of 10 points each (0% to 10% up to 90% to 100%; a band includes its lower edge). A card names the band its chance falls in, how many published ideas of the 21 days to 19 December 2026 fell in the same band, and the share of them that made money.</dd>
+        <dt id="def-tenth">"1 in 10 lost" and "9 in 10 kept"</dt>
+        <dd>The 10th percentile of realised over promised GP among those ideas, an idea that bought nothing counting as 0. "1 in 10 lost 2.5 times what they promised, or more" means a tenth of them lost at least 2.5 times the net GP their card showed.</dd>
+        <dt id="def-brier">Brier score</dt>
+        <dd>The average of (chance - outcome) squared, the outcome being 1 when the idea made money and 0 when it did not. Lower is better; saying 50% every time scores 0.25.</dd>
+        <dt id="def-skill">Brier skill</dt>
+        <dd>1 minus the Brier score over the Brier score of always saying the average hit rate of the 21 days before each week. Above 0 means the chance beats the average.</dd>
+      </dl>
     </section>
     <section aria-labelledby="trace-h">
       <h2 id="trace-h">Trace an idea</h2>

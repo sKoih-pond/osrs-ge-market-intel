@@ -102,7 +102,34 @@ function execution(idea, meta) {
     ` ${EXEC_LABEL[g][0].toUpperCase()}${EXEC_LABEL[g].slice(1)}: ${record}`);
 }
 
-function card(idea, meta) {
+// ADR-0009's Prediction dimension (contract 1.2.0, docs/methodology/prediction.md): the chance
+// of profit, always beside its band's own evidence, never alone.
+const whole = (x) => `${Math.round(x * 100)}%`;
+
+function tenth(x) {
+  if (x > 0) return `9 in 10 kept at least ${whole(x)} of what they promised`;
+  if (x === 0) return "at least 1 in 10 made nothing or lost money";
+  const loss = x <= -1 ? `${(-x).toFixed(1)} times what` : `${whole(-x)} of what`;
+  return `1 in 10 lost ${loss} they promised, or more`;
+}
+
+function chance(idea, meta) {
+  if (!meta) return null; // a snapshot from before contract 1.2.0
+  const p = el("p", { class: "grade chance" }, el("a", { href: "/ge/methodology/#chance" }, "Chance of profit"));
+  const c = idea.prediction;
+  if (!meta.available) p.append(": unavailable this hour.");
+  else if (!c || !c.available) p.append(": not enough history yet.");
+  else {
+    const [lo, hi] = c.band.split("-").map(Number);
+    const to = new Date(meta.fitted_through).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+    p.append(": ", el("strong", { text: whole(c.p_profit) }),
+      `. Of ${gp.format(c.band_n)} published ideas given ${whole(lo)} to ${whole(hi)} in the ${meta.calibration_days} days to ${to}, ` +
+      `${whole(c.band_hit_rate)} made money; ${tenth(c.band_p10_kept)}.`);
+  }
+  return p;
+}
+
+function card(idea, meta, prediction) {
   const facts = el("dl", { class: "facts" });
   fact(facts, "Buy at", amount(idea.buy_price, " GP"), "buy_price");
   fact(facts, "Sell at", amount(idea.sell_price, " GP"), "sell_price");
@@ -133,7 +160,7 @@ function card(idea, meta) {
     el("h3", {}, `${idea.rank}. ${idea.name}`),
     el("p", { class: "net" }, el("a", { href: "#def-net_gp", text: "Net" }), " ", amount(idea.net_gp, " GP")),
     grade,
-    ...[execution(idea, meta)].filter(Boolean),
+    ...[execution(idea, meta), chance(idea, prediction)].filter(Boolean),
     facts,
   );
 }
@@ -149,7 +176,7 @@ async function screener() {
       `${gp.format(c.ideas)} items clear the tax with grade A or B data and can be re-sold as bought; the top ${c.ideas_published} are listed. ` +
       `${gp.format(c.withheld_grade_c_with_margin)} more show a margin but are withheld because their data is grade C.`;
     const list = document.getElementById("ideas");
-    list.replaceChildren(...snapshot.ideas.map((idea) => card(idea, snapshot.execution_grade)));
+    list.replaceChildren(...snapshot.ideas.map((idea) => card(idea, snapshot.execution_grade, snapshot.prediction)));
     if (!snapshot.ideas.length) list.replaceChildren(el("li", { text: "No item that can be re-sold as bought clears the tax with sound data this hour. Check back after the next update." }));
   } catch (err) {
     fail(err);
