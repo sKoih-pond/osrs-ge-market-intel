@@ -18,7 +18,7 @@ Readings per plan:
 The rules are re-implemented here on purpose, not read from `paper.score_sql`: the `as_listed`
 screener reading must equal the official `gold/paper_record` row, and that check only means
 something if the two are built separately. Only t0 (`paper.entry_start`) and the tax
-(`tax.tax_per_item`) are shared.
+(`reference.item_tax_per_item`, with the exemptions seed the mart uses) are shared.
 
 Inputs are the three files `pull` writes, read through a DuckDB connection (`connect`):
 `prices_day.parquet` (silver/prices_5m rows of the plans' items), `publish_runs.parquet`
@@ -36,7 +36,7 @@ import duckdb
 
 from ge_intel.paper import FIVE_MINUTES, entry_start
 from ge_intel.policies import CASUAL_V1
-from ge_intel.tax import tax_per_item
+from ge_intel.reference import item_tax_per_item
 from ge_intel.timegrid import parse_utc
 
 PRICES, PUBLISH_RUNS, OFFICIAL = "prices_day", "publish_runs", "official_record"
@@ -52,8 +52,21 @@ PLANS = ("as_listed", "as_sent", "as_sent_listed_size")
 CHECKED = ["bought", "sold_at_target", "forced_out", "forced_price", "gp"]
 
 
+SHEET_KEYS, PICK_KEYS = ("sheet", "hour", "sent_at", "picks"), ("item_id", "name", "listed", "sent")
+
+
 def load_plans(path: Path) -> dict:
-    return json.loads(Path(path).read_text())
+    """The plans file, or a ValueError saying in plain words why it is not one."""
+    plans = json.loads(Path(path).read_text())
+    sheets = plans.get("sheets") if isinstance(plans, dict) else None
+    if not isinstance(sheets, list) or not sheets:
+        raise ValueError(f"{path}: no sheets")
+    for s in sheets:
+        if not isinstance(s, dict) or any(not s.get(k) for k in SHEET_KEYS):
+            raise ValueError(f"{path}: every sheet needs {', '.join(SHEET_KEYS)}")
+        if any(not isinstance(p, dict) or any(k not in p for k in PICK_KEYS) for p in s["picks"]):
+            raise ValueError(f"{path}: every pick needs {', '.join(PICK_KEYS)}")
+    return plans
 
 
 def connect(folder: Path) -> duckdb.DuckDBPyConnection:
@@ -230,10 +243,6 @@ def run(con, plans: dict) -> dict:
     for s in plans["sheets"]:
         hour = parse_utc(s["hour"])
         pub, t_listed, t_sent = starts(con, s)
-
-        def tax(price, hour=hour):
-            return tax_per_item(int(price), hour)
-
         sheet = {
             "sheet": s["sheet"],
             "hour": hour.isoformat(),
@@ -251,6 +260,10 @@ def run(con, plans: dict) -> dict:
             if sent["qty"] != listed["qty"]:
                 chosen["as_sent_listed_size"] = (sent["buy"], sent["sell"], listed["qty"], t_sent)
             entry = {"item_id": pk["item_id"], "name": pk["name"]}
+
+            def tax(price, item=pk["item_id"], hour=hour):  # exempt items pay none
+                return item_tax_per_item(item, int(price), hour)
+
             for name, (b, sl, q, t0) in chosen.items():
                 entry[name] = {"buy": b, "sell": sl, "qty": q, "t0": t0.strftime("%H:%M")}
                 for reading in READINGS:
