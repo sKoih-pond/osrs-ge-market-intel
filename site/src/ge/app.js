@@ -304,6 +304,7 @@ async function methodologyPage() {
       );
     } else {
       document.getElementById("accuracy").closest(".scroll").hidden = true;
+      document.getElementById("accuracy-key").hidden = true;
       document.getElementById("accuracy-none").hidden = false;
     }
     let day = null;
