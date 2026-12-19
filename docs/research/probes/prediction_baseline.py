@@ -215,8 +215,7 @@ def measures(con):
         avg(filled) fill_rate, avg(y) profit_rate, avg(y) filter (where filled = 1) win_rate_filled,
         avg(abs(realised_gp - promised_gp)) promise_mae,
         median(realised_gp / promised_gp) median_realised_over_promised,
-        avg(y) filter (where published and idea_rank <= 10) precision_at_10,
-        count(*) filter (where published and idea_rank <= 10) n_top10,
+        null precision_at_10, count(*) filter (where published and idea_rank <= 10) n_top10,
         min(snapshot_at) first_hour, max(snapshot_at) last_hour, avg(ref) ref_rate
         from ev3 group by all""").fetchall():
         a, scope, pop, n, brier, bref, *rest = row
@@ -227,6 +226,10 @@ def measures(con):
         d["n_top10"], d["first_hour"], d["last_hour"] = rest[7], str(rest[8]), str(rest[9])
         d["ref_rate_mean"] = r6(rest[10])
         out.setdefault(a, {}).setdefault(scope, {})[pop] = d
+    for a, scope, pop, prec in con.sql("""select a, scope, pop, avg(hit) from (
+        select a, scope, pop, avg(y) as hit from ev3 where published and idea_rank <= 10
+        group by a, scope, pop, snapshot_at) group by all""").fetchall():
+        out[a][scope][pop]["precision_at_10"] = r6(prec)  # the mean of each hour's share
     rows = {}
     for a, scope, pop, p, c, s in con.sql("""select a, scope, pop, p, count(*), sum(y) from ev3
         group by all order by a, scope, pop, p""").fetchall():

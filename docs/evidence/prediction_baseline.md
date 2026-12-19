@@ -1,6 +1,6 @@
 # The chance that an idea makes money: the baseline (`prediction-baseline-v1`), draft
 
-Run on 19 December 2026, read only, on the development copy of the paper record: ideas whose 24-hour horizon closed before 12 December 2026 00:00 UTC. The price data is CC BY-NC-SA 3.0 (ADR-0013) and stays out of git. Every figure here is an aggregate over ideas the site already publishes idea by idea. The method is fixed by `docs/registrations/prediction-baseline-v1.md` (commit `4d17af7`) and run by `docs/research/probes/prediction_baseline.py`. This is a draft: the test days have not been run.
+Run on 19 December 2026, read only, on the development copy of the paper record: ideas whose 24-hour horizon closed before 12 December 2026 00:00 UTC. The price data is CC BY-NC-SA 3.0 (ADR-0013) and stays out of git. Every figure here is an aggregate; no idea-level rows or prices are reproduced. The method is fixed by `docs/registrations/prediction-baseline-v1.md` (commit `4d17af7`) and run by `docs/research/probes/prediction_baseline.py`. This is a draft: the test days have not been run.
 
 ## What is measured
 
@@ -23,7 +23,7 @@ In plain words:
 
 ## The weeks
 
-A week (UTC, Monday start) is evaluated once its calibration ideas span at least 7 days. The week of 19 October has none and the week of 26 October has 4 days, so the first evaluable week is **2 November** (11 days). The registration expected the week of 10 November; see "Readings" below. The development weeks are 2 November to 7 December. The last is cut at the boundary: its ideas run to 10 December 23:00, since ideas from 11 December close after 12 December 00:00.
+A week (UTC, Monday start) is evaluated once its calibration ideas span at least 7 days. An idea has no `p0` until the first horizons close (20 October 23:45), so calibration ideas start at 21 October 00:00. The week of 19 October has none and the week of 26 October has 4 days, so the first evaluable week is **2 November** (11 days, 21 to 31 October). The registration expected the week of 10 November (the week starting Monday 9 November); see "Readings" below. The development weeks are 2 November to 7 December. The last is cut at the boundary: its ideas run to 10 December 23:00, since ideas from 11 December close after 12 December 00:00.
 
 ## The weight `a`
 
@@ -104,33 +104,35 @@ Rule 1, development part: Brier skill on published ideas is above 0 in **every**
 
 ## Readings of the registration
 
-1. **The first evaluable week.** The rule "at least 7 days of such ideas" admits the week of 2 November (its calibration ideas span 11 days, 20 October 02:00 to 31 October 23:00), not the week of 10 November the registration expected. The rule is followed as written. Leaving the week out changes nothing: `a` is still 10 and every remaining week has skill above 0.
-2. **The group.** One-coin is a property of the idea at the hour, so the group at hour `h` is the items whose idea at `h` shares grade, margin and members; `m_g` pools their whole records (`sum k / sum n`). Each idea's own `members` value is used (one item changed it). In the live parameters, where the data's end has no ideas, each item is placed by its latest idea.
+1. **The first evaluable week.** The rule "at least 7 days of such ideas" admits the week of 2 November (its calibration ideas span 11 days, 21 October 00:00 to 31 October 23:00), not the week of 10 November (starting Monday 9 November) the registration expected. The rule is followed as written. Leaving the week out changes nothing: `a` is still 10 and every remaining week has skill above 0.
+2. **The group.** One-coin is a property of the idea at the hour, so the group at hour `h` is the items whose idea at `h` shares grade, margin and members; `m_g` pools their whole records (`sum k / sum n`). Each idea's own `members` value is used (one item changed it). In the live parameters, where the data's end has no ideas, each item is placed by its latest idea. That moves the unrated groups a long way (unrated wider members 0.445 at the end against 0.324 at the last idea hour, since every item counts, not only those with an idea), and the graded groups by up to 2 points. The cards should compute `m_g` from the live hour's ideas, as the method does, not read it from the parameters.
 3. **Skill reference.** The pooled hit rate of that week's published calibration ideas. The all-ideas figures use the same reference. A figure over several weeks gives each idea its own week's reference.
 4. **Choosing `a`.** The Brier score pooled over every published idea of the development weeks, not a mean of weekly scores. A tie would go to the smaller `a`.
 5. **The map between and outside its blocks.** A step: `p0` takes the value of the last block that starts at or below it, and the first block's value below the first. The live parameters hold the block starts.
 6. **"Horizon closed before the week started"** is read as `horizon < week start`, and "the 21 days before" as `snapshot_at >= week start - 21 days`.
 7. **The data's end** is `paper.data_end`'s definition, the newest price bucket plus 5 minutes (12 December 00:00 here), capped at the development boundary in development mode.
-8. **Precision at 10** is pooled over each week's top-ten published ideas; every hour has ten, so it equals the mean of hourly shares.
+8. **Precision at 10** is each hour's share, averaged over the hours. Before 4 December an hour whose top ten held the Old school bond has nine flippable ideas there, so the share is of nine.
+9. **Ideas with no `p0`** (no record anywhere yet, 19 October 23:00 to 20 October 23:00) are left out of calibration; none falls in an evaluated week.
 
 ## Test days (12 to 17 December): not yet run
 
-The maintainer runs this once, on the sealed data, with the development choice of `a` fixed and nothing else changed:
+The maintainer runs this once, on the sealed data, with the development choice of `a` fixed and nothing else changed. Run it from the root of a checkout of this branch; `SPRINT` is the sprint worktree that holds `.venv` and `data/sprint_1219`:
 
 ```bash
-PYTHONPATH=src .venv/bin/python docs/research/probes/prediction_baseline.py \
-  --data data/sprint_1219/sealed --out data/sprint_1219/out/a1_test.json \
+SPRINT=/path/to/.claude/worktrees/v1-sprint
+PYTHONPATH=src $SPRINT/.venv/bin/python docs/research/probes/prediction_baseline.py \
+  --data $SPRINT/data/sprint_1219/sealed --out $SPRINT/data/sprint_1219/out/a1_test.json \
   --eval-start 2026-12-12T00:00:00+00:00 --eval-end 2026-12-18T00:00:00+00:00 --alpha 10
 ```
 
-The test days fall in two calibration weeks (7 and 14 December); `overall` in the output is the six test days together, and the display rule's test parts are read from it.
+The sealed folder is assumed (not opened here) to hold the same four file names, with `paper_scored.parquet` covering the whole record from 19 October to the last test idea, not only the test days: the 14-day records and 21-day calibration windows reach back before 12 December. The test days fall in two calibration weeks (7 and 14 December); `overall` in the output is the six test days together, and the display rule's test parts are read from it. The same mode was rehearsed on development data across a week boundary (5 to 8 December): its `p` matched the development run idea for idea.
 
 ## Rebuild
 
 ```bash
-PYTHONPATH=src .venv/bin/python docs/research/probes/prediction_baseline.py \
-  --data data/sprint_1219/dev --out data/sprint_1219/out/a1_dev.json \
-  --params-out data/sprint_1219/out/a1_dev_params.json
+PYTHONPATH=src $SPRINT/.venv/bin/python docs/research/probes/prediction_baseline.py \
+  --data $SPRINT/data/sprint_1219/dev --out $SPRINT/data/sprint_1219/out/a1_dev.json \
+  --params-out $SPRINT/data/sprint_1219/out/a1_dev_params.json
 ```
 
 It reads only `paper_scored.parquet` (and the newest price bucket for the data's end), prints the SHA-256 and row count of each input, and checks itself before it reports: the grade equals `paper.grade_sql` for every item at five hours, `p0` equals a brute-force count at one hour, and the Murphy parts add up to the Brier score. The development run took 64 seconds. Its inputs:
