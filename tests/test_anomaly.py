@@ -12,7 +12,7 @@ from pathlib import Path
 import pyarrow as pa
 import pytest
 
-from ge_intel.anomaly import REASONS, scan
+from ge_intel.anomaly import REASONS, derive_outages, scan
 from ge_intel.ingest import PRICES_SCHEMA
 from ge_intel.timegrid import FIVE_MIN, HOUR, grid
 
@@ -21,6 +21,7 @@ FIRST = H - timedelta(days=8)
 TARGET = 100
 FILLERS = (1, 2, 3, 4, 5)  # other items, so each bucket has a normal item count
 BASE = 10_000.0
+TS = pa.timestamp("us", tz="UTC")
 
 
 def _noise(k: int, item: int) -> float:
@@ -200,6 +201,30 @@ def test_outage_from_manifest():
     assert_held(make_prices(move(1.2)), "outage", outages=outages)
 
 
+def test_missing_buckets_at_the_end_of_the_range():
+    # The feed published nothing for the newest hour's last two buckets, and the prices end there.
+    prices = make_prices(chain(move(1.2), lambda i, b, r: None if b >= H + 10 * FIVE_MIN else r))
+    assert_held(prices, "outage")
+
+
+def test_derived_outages_run_to_the_end():
+    prices = make_prices(end=H + 10 * FIVE_MIN)
+    tail = [H + 10 * FIVE_MIN, H + 11 * FIVE_MIN]
+    assert derive_outages(prices).column("bucket_start").to_pylist() == []
+    assert derive_outages(prices, H + HOUR).column("bucket_start").to_pylist() == tail
+
+
+def test_short_final_hour_is_an_outage():
+    # The prices stop after 7 of the newest hour's 12 buckets: the hour is not complete yet.
+    assert_held(make_prices(move(1.2), end=H + 7 * FIVE_MIN), "outage")
+
+
+def test_missing_bucket_with_a_manifest():
+    # A bucket the manifest has no record of (not fetched yet) is still an outage.
+    prices = make_prices(chain(move(1.2), lambda i, b, r: None if b == H + 3 * FIVE_MIN else r))
+    assert_held(prices, "outage", outages=pa.table({"bucket_start": pa.array([], TS)}))
+
+
 def test_grade_c():
     grades = pa.table(
         {
@@ -255,8 +280,53 @@ def test_one_bucket_spike(factor):
     assert_held(make_prices(spike), "one_bucket_spike")
 
 
+def test_one_bucket_spike_behind_a_decoy():
+    # A heavy bucket at +20% carries each hour; a 1-unit bucket at +25% is further out by price
+    # but barely moves the VWAP. Leaving out the decoy would keep the spike.
+    def spike(item, b, row):
+        if item == TARGET:
+            row["avg_low_price"] = row["avg_high_price"] * 0.98
+            for hr in (H - HOUR, H):
+                for at, factor, volume in ((6, 1.2, 5000), (8, 1.25, 1)):
+                    if b == hr + at * FIVE_MIN:
+                        row["avg_high_price"] *= factor
+                        row["avg_low_price"] *= factor
+                        row["high_volume"] = row["low_volume"] = volume
+        return row
+
+    assert_held(make_prices(spike), "one_bucket_spike")
+
+
 def test_one_sided():
     assert_held(make_prices(move(1.2, low=False)), "one_sided")
+
+
+def test_one_sided_on_a_flat_side():
+    # The instant-sell side sat at 9,800 GP for 8 days and ticks up 1 GP as the instant-buy side
+    # rises 40%: only one side moved, though any departure from a flat history is "up".
+    def flat_low(item, b, row):
+        if item == TARGET:
+            row["avg_low_price"] = BASE * 0.98 + in_hours(b, H - HOUR, H)
+            if in_hours(b, H - HOUR, H):
+                row["avg_high_price"] *= 1.4
+        return row
+
+    assert_held(make_prices(flat_low), "one_sided")
+
+
+def test_regime_change_is_not_a_move():
+    # The measurement source changes at H - 1h and reads 20% higher: the history restarts.
+    def regime(item, b, row):
+        if b >= H - HOUR:
+            row["regime_id"] = "new"
+            if item == TARGET:
+                row["avg_high_price"] *= 1.2
+                row["avg_low_price"] *= 1.2
+        return row
+
+    alerts, held = run(make_prices(regime))
+    assert target(alerts) == []
+    assert target(held) == []  # no history in the new regime yet, so not even a candidate
 
 
 def test_no_history():

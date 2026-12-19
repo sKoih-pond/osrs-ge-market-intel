@@ -10,9 +10,11 @@ Per item-hour: each side's VWAP, volume, traded buckets, and minutes from the en
 traded bucket to the hour's end. A side traded in a bucket when its price is set and its volume
 is above zero. The mid is the mean of the two VWAPs, so an hour needs both sides. It is moved
 when its robust z, (mid - median) / (1.4826 x MAD) over the item's hourly mids in the previous
-168 hours, is at least 3 either way; on a flat history (MAD 0) any departure counts as a move,
-and the `no_history` rule holds it back. A candidate has moved the same way for at least two
-hours in a row. Its rules are checked on both of the last two hours; any hit holds it back.
+168 hours of the same measurement regime, is at least 3 either way; on a flat history (MAD 0)
+any departure counts as a move, and the `no_history` rule holds it back. A regime change restarts
+the history, so a new source's level is never read as a move. A candidate has moved the same way
+for at least two hours in a row. Its rules are checked on both of the last two hours; any hit
+holds it back. An hour with fewer than 12 buckets recorded for the whole market is an outage.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ STALE_MINUTES = 30
 
 # (reason code, SQL over one checked hour); `checks` columns in SCAN_SQL. Order is fixed.
 RULES = (
-    ("outage", "outage_buckets > 0"),
+    ("outage", "outage_buckets > 0 or recorded_buckets < 12"),
     ("grade_c", "data_grade = 'C'"),
     ("single_trade", "least(high_buckets, low_buckets) = 1 or least(high_volume, low_volume) = 1"),
     ("stale_side", f"greatest(high_minutes, low_minutes) > {STALE_MINUTES}"),
@@ -61,11 +63,17 @@ def _z(value: str, median: str, mad: str) -> str:
     return f"case when {mad} > 0 then ({value} - {median}) / ({MAD_SCALE} * {mad}) end"
 
 
+# A side with a flat history (MAD 0) is measured on the mid's spread, so a 1 GP tick is no move.
+MAD_HIGH = "coalesce(nullif(mad_high, 0), mad_mid)"
+MAD_LOW = "coalesce(nullif(mad_low, 0), mad_mid)"
+
+
 SCAN_SQL = f"""
 with trades as (  -- a side's price and volume only where it traded in the bucket
     select
         item_id,
         bucket_start,
+        regime_id,
         date_trunc('hour', bucket_start) as hour,
         case when avg_high_price is not null and high_volume > 0 then avg_high_price end as hp,
         case when avg_high_price is not null and high_volume > 0 then high_volume end as hv,
@@ -79,6 +87,7 @@ hours as (
         item_id,
         hour,
         cast(epoch(hour) as bigint) // 3600 as h,
+        max(regime_id) as regime_id,
         sum(hp * hv) / sum(hv) as high_vwap,
         sum(lp * lv) / sum(lv) as low_vwap,
         coalesce(sum(hv), 0) as high_volume,
@@ -93,7 +102,7 @@ hours as (
     group by item_id, hour
 ),
 
-stats as (  -- each hour against the item's previous 168 hours (mid needs both sides)
+stats as (  -- each hour against the item's previous 168 hours in the same measurement regime
     select
         *,
         (high_vwap + low_vwap) / 2 as mid,
@@ -105,7 +114,7 @@ stats as (  -- each hour against the item's previous 168 hours (mid needs both s
         median(low_vwap) over w as median_low,
         mad(low_vwap) over w as mad_low
     from hours
-    window w as (partition by item_id order by h
+    window w as (partition by item_id, regime_id order by h
         range between {HISTORY_HOURS} preceding and 1 preceding)
 ),
 
@@ -139,21 +148,25 @@ checked as (  -- each candidate's last two hours
     join candidates c on r.item_id = c.item_id and r.h between c.h - 1 and c.h
 ),
 
-ranked as (  -- each side's buckets, furthest the move's way from that side's median first
+ranked as (  -- each side's buckets, the one whose removal pulls its VWAP back most first
     select
-        t.*,
-        row_number() over (partition by t.item_id, t.hour  -- ties: the heavier, then earlier
-            order by k.dir * (t.hp - coalesce(k.median_high, k.median_mid)) desc nulls last,
-                t.hv desc, t.bucket_start
-        ) as high_rank,
-        row_number() over (partition by t.item_id, t.hour
-            order by k.dir * (t.lp - coalesce(k.median_low, k.median_mid)) desc nulls last,
-                t.lv desc, t.bucket_start
-        ) as low_rank,
-        k.high_buckets,
-        k.low_buckets
-    from trades t
-    join checked k using (item_id, hour)
+        *,
+        row_number() over (partition by item_id, hour  -- ties: the heavier, then earlier
+            order by dir * high_loo asc nulls last, hv desc, bucket_start) as high_rank,
+        row_number() over (partition by item_id, hour
+            order by dir * low_loo asc nulls last, lv desc, bucket_start) as low_rank
+    from (  -- each side's VWAP without the bucket (leave one out)
+        select
+            t.*,
+            k.dir,
+            k.high_buckets,
+            k.low_buckets,
+            (sum(hp * hv) over s - hp * hv) / nullif(sum(hv) over s - hv, 0) as high_loo,
+            (sum(lp * lv) over s - lp * lv) / nullif(sum(lv) over s - lv, 0) as low_loo
+        from trades t
+        join checked k using (item_id, hour)
+        window s as (partition by item_id, hour)
+    )
 ),
 
 trimmed as (  -- the hour without each side's most extreme bucket (a one-bucket side is kept)
@@ -174,20 +187,29 @@ outage_hours as (
     group by 1
 ),
 
+recorded_hours as (  -- buckets with any rows: under 12 is a gap the manifest may not list yet
+    select hour, count(distinct bucket_start) as recorded_buckets
+    from trades
+    where hour in (select hour from checked)
+    group by 1
+),
+
 checks as materialized (
     select
         k.*,
         coalesce(o.outage_buckets, 0) as outage_buckets,
+        coalesce(r.recorded_buckets, 0) as recorded_buckets,
         g.data_grade,
         coalesce({_moved("trimmed_mid", "median_mid", "mad_mid", Z_MIN)}, false) as trimmed_moved,
-        {_moved("high_vwap", "median_high", "mad_high", OTHER_SIDE_Z_MIN)} as high_moved,
-        {_moved("low_vwap", "median_low", "mad_low", OTHER_SIDE_Z_MIN)} as low_moved,
+        {_moved("high_vwap", "median_high", MAD_HIGH, OTHER_SIDE_Z_MIN)} as high_moved,
+        {_moved("low_vwap", "median_low", MAD_LOW, OTHER_SIDE_Z_MIN)} as low_moved,
         {_z("mid", "median_mid", "mad_mid")} as z,
-        {_z("high_vwap", "median_high", "mad_high")} as high_z,
-        {_z("low_vwap", "median_low", "mad_low")} as low_z
+        {_z("high_vwap", "median_high", MAD_HIGH)} as high_z,
+        {_z("low_vwap", "median_low", MAD_LOW)} as low_z
     from checked k
     left join trimmed t using (item_id, hour)
     left join outage_hours o using (hour)
+    left join recorded_hours r using (hour)
     left join (select item_id, hour, max(data_grade) as data_grade from grades group by all) g
         using (item_id, hour)
 ),
@@ -228,10 +250,10 @@ OUTAGES_SCHEMA = pa.schema([("bucket_start", TS)])
 GRADES_SCHEMA = pa.schema([("item_id", pa.int32()), ("hour", TS), ("data_grade", pa.string())])
 
 
-def derive_outages(prices: pa.Table) -> pa.Table:
+def derive_outages(prices: pa.Table, end: datetime | None = None) -> pa.Table:
     """Outage buckets by the ingest rule, for when no manifest is at hand: a bucket whose item
     count is below 0.6 x the median of the `ok` buckets in the previous 24 hours. A bucket with
-    no rows at all counts zero items, as ingest records it."""
+    no rows at all, up to `end` when given, counts zero items, as ingest records it."""
     con = duckdb.connect()
     con.register("prices", prices)
     counts = dict(
@@ -241,7 +263,7 @@ def derive_outages(prices: pa.Table) -> pa.Table:
         return OUTAGES_SCHEMA.empty_table()
     trailing: deque[tuple[datetime, int]] = deque()
     out = []
-    for bucket in grid(min(counts), max(counts) + FIVE_MIN):
+    for bucket in grid(min(counts), max(max(counts) + FIVE_MIN, end or min(counts))):
         while trailing and trailing[0][0] < bucket - TRAILING_BUCKETS * FIVE_MIN:
             trailing.popleft()
         n = counts.get(bucket, 0)
@@ -258,8 +280,13 @@ def _evidence(r: dict, grade: str) -> list[str]:
     pct = 100 * (r["mid"] / r["median_mid"] - 1)
     z = f"robust z {r['z']:+.1f}" if r["z"] is not None else "no robust z: flat history"
     sides = ", ".join(
-        f"{name} z {v:+.1f}" if v is not None else f"{name} history flat (MAD 0)"
-        for name, v in (("instant-buy", r["high_z"]), ("instant-sell", r["low_z"]))
+        f"{name} history flat (MAD 0)"
+        if v is None
+        else f"{name} z {v:+.1f}" + (" on the mid's spread (own history flat)" if not mad else "")
+        for name, v, mad in (
+            ("instant-buy", r["high_z"], r["mad_high"]),
+            ("instant-sell", r["low_z"], r["mad_low"]),
+        )
     )
     return [
         f"mid {word} {abs(pct):.1f}% on its 7-day median of {r['median_mid']:,.0f} GP ({z})",
@@ -290,7 +317,7 @@ def scan(
     con = duckdb.connect()
     con.execute("SET TimeZone = 'UTC'")
     con.register("prices", prices)
-    con.register("outages", derive_outages(prices) if outages is None else outages)
+    con.register("outages", derive_outages(prices, end) if outages is None else outages)
     con.register("grades", GRADES_SCHEMA.empty_table() if grades is None else grades)
     rel = con.sql(SCAN_SQL.replace("{start}", sql_ts(start)).replace("{end}", sql_ts(end)))
     alerts, held = [], []

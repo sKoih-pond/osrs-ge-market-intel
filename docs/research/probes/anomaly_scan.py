@@ -45,8 +45,10 @@ print(f"read {prices.num_rows:,} price rows, {grades.num_rows:,} graded idea row
 # The grade's hour key: the mart's instant-buy VWAP must equal the scan's high-side VWAP.
 con.register("prices", prices)
 check = con.sql(f"""
-    with s as (select * from {snap} where price_window_start >= timestamptz '{START.isoformat()}'
-               and price_window_start < timestamptz '{END.isoformat()}' using sample 200 rows),
+    with s as (select * from (select * from {snap}
+                   where price_window_start >= timestamptz '{START.isoformat()}'
+                   and price_window_start < timestamptz '{END.isoformat()}')
+               using sample reservoir(200 rows) repeatable (1)),
     v as (select s.item_id, s.instant_buy_vwap,
                  sum(p.avg_high_price * p.high_volume) / sum(p.high_volume) as high_vwap
           from s join prices p on p.item_id = s.item_id
@@ -58,7 +60,7 @@ check = con.sql(f"""
 print(f"hour key check: {check[0]} sampled idea rows, max relative VWAP difference {check[1]:.2e}")
 
 t = time.time()
-outages = anomaly.derive_outages(prices)
+outages = anomaly.derive_outages(prices, END)
 t_out = time.time() - t
 t = time.time()
 alerts, held = anomaly.scan(prices, START, END, outages=outages, grades=grades)
