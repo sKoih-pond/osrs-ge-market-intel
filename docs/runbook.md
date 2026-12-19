@@ -6,17 +6,17 @@ How the hourly pipeline runs, what can go wrong, and what to do. Decisions behin
 
 | Workflow | When | Does |
 |---|---|---|
-| `hourly` | `:06` and `:26` every hour, or by hand | Cost guard, then every task in `ge_intel.tasks.REGISTRY` for the newest closed hour: `/mapping` (daily), `/5m` gap-fill, `/latest`, dbt mart, publish, duplicate check (daily), compaction of the bucket manifest and the run log (daily), maintenance and retention (weekly, Monday 00:xx UTC; see below) |
+| `hourly` | `:06` and `:26` every hour, or by hand | Cost guard, then every task in `ge_intel.tasks.REGISTRY` for the newest closed hour: `/mapping` (daily), `/5m` gap-fill, `/latest`, dbt mart, publish, duplicate check (daily), compaction of the bucket manifest, the run log and the paper record (daily), maintenance and retention (weekly, Monday 00:xx UTC; see below), paper scoring, casual-v2's shadow (logged, never shown; see below) |
 | `watchdog` | `:13` and `:43` every hour | Reads the public `status.json` and the `hourly` workflow's state; opens one issue labelled `watchdog` when data is over 2 hours old or the schedule is off, and closes it on recovery |
 | `ci` | Every pull request and push to `main` | Lint, unit, contract and end-to-end tests, Wrangler dry run; a separate `spark` job runs the batch engines' tests with Java 17 |
 | `history` | By hand | The M2 history job on a throwaway runner (ADR-0020): restores the raw Wiki responses from R2, builds `history/`, runs one step, saves new responses; also the read-only PySpark rebuild with parity, and the engine benchmark; see "History (M2)" |
 | `deploy-clock` | By hand | Deploys `ge-clock` (ADR-0017), the Cloudflare Worker whose Cron Triggers dispatch `hourly` (`:06`, `:26`) and `watchdog` (`:13`, `:43`) |
 
-Repository settings the workflows read: secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ANALYTICS_TOKEN`; variables `CLOUDFLARE_ACCOUNT_ID`, `GE_DEPLOY_ENABLED` (`true` to deploy to `kohstack.tech/ge/`), `GE_GUARD_ACK_RUN_ID` (see below).
+Repository settings the workflows read: secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ANALYTICS_TOKEN`; variables `CLOUDFLARE_ACCOUNT_ID`, `GE_DEPLOY_ENABLED` (`true` to deploy to `kohstack.tech/ge/`), `GE_GUARD_ACK_RUN_ID` (see below), `GE_SHADOW_CASUAL_V2` (`off` stops casual-v2's shadow; see below).
 
 ## Exit codes
 
-`0` committed success, or a `:06` run that found the hour's last bucket not published yet and left the hour to the `:26` run (its log says `upstream_waiting`; it does not alert, and the `hourly` row in `ops/task_runs` says `waiting`; if that hour then never goes live, the next hour's `:06` run fails with a `missed_hour` line, so the miss still alerts once); `1` a task failed (the log names it, and the rest of the run stops); `2` R2 usage unreadable, run not started; `3` halted by the cost guard, run not started.
+`0` committed success (whatever casual-v2's shadow did: it is fail soft), or a `:06` run that found the hour's last bucket not published yet and left the hour to the `:26` run (its log says `upstream_waiting`; it does not alert, and the `hourly` row in `ops/task_runs` says `waiting`; if that hour then never goes live, the next hour's `:06` run fails with a `missed_hour` line, so the miss still alerts once); `1` a task failed (the log names it, and the rest of the run stops); `2` R2 usage unreadable, run not started; `3` halted by the cost guard, run not started.
 
 ## A run failed
 
@@ -143,6 +143,17 @@ Against the real lake, read the R2 key and secret from the Keychain into the com
 - **Backfill** (one writer per table: only before the task is live, or with `hourly` disabled): `ge-intel run score_paper --start <first idea hour + 25 h> --end <a closed hour>`. An interval longer than an hour has no 24-hour cap.
 - **Never rewrite scored rows.** A rule change is a new `scorer_version` in `src/ge_intel/paper.py`, written beside the old rows in a reviewed pull request.
 - **Locally, read only:** `ge-intel paper pull`, `score` and `picks` (`docs/evidence/paper_record.md`).
+
+## casual-v2's shadow week (ADR-0010)
+
+`shadow_casual_v2` runs after `score_paper` in every run. It scores the hour just published with the frozen `casual-v2` model (`src/ge_intel/models/casual-v2.json`) and appends the scores to `gold/shadow_scores`, one row per published idea. Nothing it computes reaches the page. The week and its checks are fixed in `docs/registrations/casual-v2-shadow.md`.
+
+- **It cannot fail the run.** Any fault inside the task is caught: the log has a `shadow_unavailable` line with the error, the task's row says `success` with `unavailable` in its `detail`, and the exit code, `status.json`, the on-time record and the watchdog are as they would be without it. A missed hour counts against the shadow's own operations check, nothing else. Its `task_finished` line gives `logged` (rows written) or `reason: already logged`.
+- **Off switch, which is also the one-step rollback:** set the repository variable `GE_SHADOW_CASUAL_V2` to `off` (Settings, Secrets and variables, Actions, Variables). The next run skips the task (`skipped` in its line) with no code change and no deploy. Nothing is shown, so off is exactly the pipeline without the shadow. Delete the variable, or set it to anything else, to turn it back on. Hours while it is off are not logged, and they count against the week.
+- **Cost:** about 16 Class A and 210 to 740 Class B operations a run, measured on a local lake with production's file layout (`docs/research/probes/shadow_r2_cost.py`). The count grows through the week as hourly files of `silver/prices_5m` and the mart build up, and falls after the Monday compaction. That is about 12,600 Class A and 350,000 Class B a month (1.3% and 3.5% of the free tier). A run stays far inside the caps of 500 and 5,000.
+- **Time:** about 5 seconds locally. It starts only if the run's 7-minute budget is not used up, like every task.
+- **The table is never deleted**, like the paper record. It is compacted with the other tables in the weekly maintenance. A logged hour is never rewritten: a re-run of the hour (`:26`, or `--force`) finds it logged and writes nothing.
+- **Checking it:** the parity probe `docs/research/probes/shadow_parity.py` scores hours twice, with `src/ge_intel/shadow.py` and with the gate probe's own tables, and compares.
 
 ## Useful commands
 
