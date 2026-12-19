@@ -10,9 +10,16 @@ or before test-start minus 24 hours, and scores idea hours in [test-start, test-
 
 usage: PYTHONPATH=src .venv/bin/python docs/research/probes/prediction_gate.py --data DIR
        --out OUT.json [--alpha A] [--test-start ISO --test-end ISO]
+       or: --data DIR --export-model MODEL.json --cutoff ISO [--alpha A]
 DIR holds paper_scored, market_snapshot, prices_5m and task_runs (.parquet). Without --alpha
 every registered weight (5, 10, 20, 50, 100) is run. Per-idea scores go beside OUT.json as
 OUT_ideas.parquet (licensed data: keep it out of git).
+
+--export-model fits once, as test mode does for a test start at the cut-off (published ideas
+from 3 November whose horizon closed at or before the cut-off minus 24 hours; a = 10 unless
+--alpha), and writes the frozen model for the shadow week (docs/registrations/
+casual-v2-shadow.md): standardisation, medians, coefficients at full precision, and the
+baseline's calibration map of the Monday week holding the cut-off. Nothing else is written.
 
 Readings of the registrations (each is printed in the output too):
 - The Old school bond (not-flippable list) is left out everywhere, as in every paper summary;
@@ -585,16 +592,90 @@ def matched_first(con, keys):
     return out[True], len(ref)
 
 
+# --- the frozen model for the shadow week ------------------------------------------------------
+
+MODEL_VERSION = "casual-v2/2026-12-19"
+LOSS_SIZE_RULE = (
+    "L is the item's mean loss size (absolute realised GP) over its losing ideas in the "
+    "Execution grade's window at the hour (snapshot_at >= hour - 14 days, horizon <= hour, not "
+    "on the not-flippable list); with none, the mean over its group (Execution grade at the "
+    "hour x the idea's one-coin margin x members, each record idea in the group of its own "
+    "margin, an item's side from its latest idea at or before the hour); with none there, the "
+    "pooled mean of every record in the window; with none at all, 0.")
+
+
+def export_model(args):
+    """Fit once on published ideas with horizon <= cutoff - 24 hours and write the model."""
+    t0 = time.time()
+    a = args.alpha or 10
+    train_to = args.cutoff - EMBARGO
+    week = monday(args.cutoff)
+    shas = {f: sha256(args.data / f"{f}.parquet") for f in FILES}
+    con = connect(args.data, None)
+    con.sql("set threads = 1")  # float sums in a fixed order, so the file is the same each run
+    build_records(con, args.cutoff - timedelta(hours=1))
+    build_features(con)
+    cols = [c[0] for c in con.sql("describe feat").fetchall()]
+    rows = [dict(zip(cols, t)) for t in con.sql("select * from feat").fetchall()]
+    for r in rows:
+        r["_p0"] = {a: p0_of(r, a)}
+    tr = [r for r in rows if r["snapshot_at"] >= TRAIN_FROM and r["horizon"] <= train_to]
+    zt, _, scale = prepare([raw_features(r, a) for r in tr])
+    beta, info = fit(zt, [r["y"] for r in tr])
+    cal = calibrators(rows, [week], a)[week]
+    assert cal is not None, f"no calibration map for the week of {week.date()}"
+    model = {
+        "model_version": MODEL_VERSION,
+        "registrations": ["docs/registrations/casual-v2.md",
+                          "docs/registrations/casual-v2-shadow.md"],
+        "features": list(FEATURES),
+        "standardisation": {"mean": scale["mean"], "sd": scale["sd"],
+                            "rule": "z = (x - mean) / sd; 0 where sd is 0"},
+        "imputation_medians": scale["median"],
+        "missing_flags": MISSING,
+        "coefficients": {"names": ["intercept", *FEATURES], "values": beta},
+        "lambda": LAMBDA,
+        "link": "p = 1 / (1 + exp(-eta)), eta clipped to [-35, 35]",
+        "baseline": {
+            "version": "prediction-baseline-v1", "alpha": a,
+            "p0_rule": "(k + a * m_g) / (n + a); m_g the group's rate, else the pooled rate",
+            "calibration": {"week_start": str(week.date()), "ideas": cal[3], "days": cal[4],
+                            "p0_lower": cal[0], "p": cal[1], "clip": [0.01, 0.99],
+                            "rule": "step function: the p of the last block whose p0_lower "
+                                    "is at or below p0 (the first block below them all)"},
+        },
+        "loss_size_rule": LOSS_SIZE_RULE,
+        "score_rule": "p * promised_gp - (1 - p) * L; the top 10 by score, ties by item_id",
+        "top": TOP,
+        "training": {"cutoff": str(args.cutoff), "horizon_to": str(train_to),
+                     "snapshot_from": str(TRAIN_FROM), "rows": len(tr),
+                     "base_rate": sum(r["y"] for r in tr) / len(tr)},
+        "fit": {"method": "Newton (IRLS), largest step below 1e-8", "tolerance": TOL, **info},
+        "inputs_sha256": shas,
+    }
+    args.export_model.parent.mkdir(parents=True, exist_ok=True)
+    args.export_model.write_text(json.dumps(model, indent=1, sort_keys=True) + "\n")
+    print(f"wrote {args.export_model}: {len(tr)} training rows, {info['iterations']} steps, "
+          f"|g| {info['gradient_norm']:.2e}, map of {week.date()} with {len(cal[0])} blocks, "
+          f"sha256 {sha256(args.export_model)} ({time.time() - t0:.0f}s)")
+
+
 # --- the run -----------------------------------------------------------------------------------
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, type=Path)
-    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--alpha", type=int, choices=ALPHAS)
     ap.add_argument("--test-start", type=datetime.fromisoformat)
     ap.add_argument("--test-end", type=datetime.fromisoformat)
+    ap.add_argument("--export-model", type=Path)
+    ap.add_argument("--cutoff", type=datetime.fromisoformat)
     args = ap.parse_args()
+    if args.export_model:
+        assert args.cutoff is not None, "--export-model needs --cutoff"
+        return export_model(args)
+    assert args.out is not None, "give --out"
     test = args.test_start is not None
     assert test == (args.test_end is not None), "give both --test-start and --test-end"
     assert not test or args.alpha, "the test days are run once, with the baseline's chosen --alpha"
