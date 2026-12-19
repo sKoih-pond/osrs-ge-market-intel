@@ -8,6 +8,8 @@
     ge-intel history plan|download|build|check-1h|fill|upload|pull|push [--dry-run] [--limit N]
     ge-intel history parity [--against DIR] [--r2] [--r2-files]
     ge-intel paper pull|score|picks [--cache DIR]
+    ge-intel paper backtest PLANS DIR OUT
+    ge-intel paper backtest-pull PLANS DIR
 
 Exit codes: 0 committed success; 1 a task failed, or two builds are not equivalent; 2 R2 usage
 unreadable; 3 halted by the cost guard; 4 a history step's inputs are not ready. Logs are JSON
@@ -181,19 +183,26 @@ def run_history(
 PICKS_MAX_AGE = timedelta(hours=2)  # the page's own staleness limit (AT3)
 
 
+def paper_lake() -> tuple[str, dict[str, str] | None]:
+    """The lake `paper pull` reads: GE_LAKE_ROOT, or R2 with its credentials from the
+    environment."""
+    root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
+    options = None
+    if root.startswith("s3://"):
+        from ge_intel.lake import r2_storage_options
+
+        options = r2_storage_options(
+            os.environ["CLOUDFLARE_ACCOUNT_ID"],
+            os.environ["R2_ACCESS_KEY_ID"],
+            os.environ["R2_SECRET_ACCESS_KEY"],
+        )
+    return root, options
+
+
 def run_paper(step: str, cache: Path) -> int:
     """Local and read only: nothing here writes to the lake or publishes."""
     if step == "pull":
-        root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
-        options = None
-        if root.startswith("s3://"):
-            from ge_intel.lake import r2_storage_options
-
-            options = r2_storage_options(
-                os.environ["CLOUDFLARE_ACCOUNT_ID"],
-                os.environ["R2_ACCESS_KEY_ID"],
-                os.environ["R2_SECRET_ACCESS_KEY"],
-            )
+        root, options = paper_lake()
         tasks.log("paper", step=step, rows=paper.pull(cache, root, options))
         exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
         return 0
@@ -230,6 +239,33 @@ def run_paper(step: str, cache: Path) -> int:
     return 0
 
 
+PAPER_BACKTEST = {"backtest": 3, "backtest-pull": 2}  # step -> paths it takes
+
+
+def run_sheet_backtest(step: str, paths: list[Path]) -> int:
+    """A sent prospects sheet replayed and checked against the official record
+    (docs/methodology/sheet_backtest.md). `backtest-pull` reads the lake, read only, as `paper
+    pull` does; `backtest` reads only local files."""
+    from ge_intel import sheet_backtest
+
+    plans = sheet_backtest.load_plans(paths[0])
+    folder = paths[1]
+    if step == "backtest-pull":
+        root, options = paper_lake()
+        report = sheet_backtest.pull(plans, folder, root, options)
+        tasks.log("paper", step=step, report=report)
+        exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
+        return 0
+    missing = [n for n in sheet_backtest.FILES[:2] if not (folder / n).exists()]
+    if missing:
+        tasks.log("paper", step=step, ready=False, missing=missing, hint="run backtest-pull")
+        return 4
+    result = sheet_backtest.run(sheet_backtest.connect(folder), plans)
+    paths[2].write_text(json.dumps(result, indent=1, default=str))
+    print("\n".join(sheet_backtest.report(result)))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ge-intel")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -262,11 +298,21 @@ def main(argv: list[str] | None = None) -> int:
     pap = sub.add_parser(
         "paper", help="paper record (AT7): copy inputs, score every idea, list ideas to try"
     )
-    pap.add_argument("step", choices=("pull", "score", "picks"))
+    pap.add_argument("step", choices=("pull", "score", "picks", *PAPER_BACKTEST))
     pap.add_argument("--cache", type=Path, default=Path("data/cache"), help="git-ignored folder")
+    pap.add_argument(
+        "paths",
+        nargs="*",
+        type=Path,
+        help="backtest: PLANS DIR OUT; backtest-pull: PLANS DIR (DIR git-ignored)",
+    )
     args = ap.parse_args(argv)
 
     if args.cmd == "paper":
+        if len(args.paths) != PAPER_BACKTEST.get(args.step, 0):
+            pap.error(f"{args.step} takes {PAPER_BACKTEST.get(args.step, 0)} paths")
+        if args.step in PAPER_BACKTEST:
+            return run_sheet_backtest(args.step, args.paths)
         return run_paper(args.step, args.cache)
     if args.cmd == "history":
         return run_history(
