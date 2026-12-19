@@ -75,6 +75,7 @@ Of the 841 items that carried grade A on at least 10 ideas, 770 made money over 
 - **Almost half of grade A's result is one-coin ideas.** 36,550 of the 165,296 grade A ideas (215 items) made +506.7M: 92.9% kept, 98.4% won. The other 128,746 (862 items) made +636.6M: 36.4% kept, 93.3% won. The one-coin results depend most on the 10% queue share, the assumption the simulator is least able to check. They are the first thing the manual-trade log has to test.
 - **The 30% line is not fully out of sample.** It was one of four candidate rules tried on a first, uncorrected scoring of these same weeks, before the scorer's corrections (forced exits with no price, entry from publication, embargo, the bond). The gap between A and C is the evidence; the exact line is not.
 - **None of this is real trading.** ADR-0008's known biases apply. Kickoff decision 12's manual-trade check is the test of whether the fills happen.
+- **Checked again on 12 to 17 December** (`docs/evidence/out_of_sample_1217.md`): graded hourly, grade A still beat B and C on win rate and GP per idea, on each of the six days.
 
 ## Checks on the scorer
 

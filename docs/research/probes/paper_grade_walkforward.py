@@ -3,6 +3,8 @@
 
 Run from the repository root after `ge-intel paper pull` and `ge-intel paper score`:
   .venv/bin/python docs/research/probes/paper_grade_walkforward.py data/cache
+Options: --hourly also grades every idea at its own hour, as the page does; --from YYYY-MM-DD and
+--to YYYY-MM-DD (the day after the last) set the days, by default 3 November to 3 December 2026.
 """
 import sys
 from datetime import datetime, timedelta, UTC
@@ -10,19 +12,28 @@ from pathlib import Path
 import duckdb
 from ge_intel import paper
 cache = Path(sys.argv[1])
+
+
+def opt(flag, default):
+    return datetime.fromisoformat(sys.argv[sys.argv.index(flag) + 1]).replace(tzinfo=UTC) \
+        if flag in sys.argv else default
+
+
+first = opt("--from", datetime(2026, 11, 3, tzinfo=UTC))
+stop = opt("--to", datetime(2026, 12, 4, tzinfo=UTC))
 con = duckdb.connect(); con.sql("set TimeZone='UTC'")
 con.sql(f"create view scored as select * from read_parquet('{cache}/paper_scored.parquet')")
 parts = []
-day = datetime(2026, 11, 3, tzinfo=UTC)
-while day < datetime(2026, 12, 4, tzinfo=UTC):
+day = first
+while day < stop:
     con.sql(f"create or replace temp table g_{day:%Y%m%d} as " + paper.grade_sql(day))
     parts.append(f"select * from g_{day:%Y%m%d}")
     day += timedelta(days=1)
 con.sql("create table grades as " + " union all ".join(parts))
-con.sql("""create table t as select s.*, coalesce(g.execution_grade, 'unrated') eg
+con.sql(f"""create table t as select s.*, coalesce(g.execution_grade, 'unrated') eg
   from scored s left join grades g on g.item_id = s.item_id and g.graded_at = date_trunc('day', s.snapshot_at)
-  where s.snapshot_at >= '2026-11-03' and s.snapshot_at < '2026-12-04' and not s.not_flippable""")
-print("ALL ideas 3 Nov - 3 Dec by grade carried")
+  where s.snapshot_at >= '{first:%Y-%m-%d}' and s.snapshot_at < '{stop:%Y-%m-%d}' and not s.not_flippable""")
+print(f"ALL ideas {first:%-d %b} - {stop - timedelta(days=1):%-d %b} by grade carried")
 con.sql("""select eg, count(*) ideas, count(distinct item_id) items, count(*) filter (where bought_qty>0) filled,
   round(count(*) filter (where outcome='win') / count(*) filter (where bought_qty>0), 3) win_of_filled,
   median(realised_gp) filter (where bought_qty>0)::bigint med_filled, quantile_cont(realised_gp, 0.05) filter (where bought_qty>0)::bigint p05,
@@ -61,4 +72,17 @@ if "--hourly" in sys.argv:  # every idea graded at its own hour, as the page gra
       round(sum(s.realised_gp)/sum(s.promised_gp), 3) capture
       from t s left join gh g on g.item_id = s.item_id and g.graded_at = s.snapshot_at
       group by 1 order by 1""").show()
+    print("Graded hourly: every idea and published ideas, then every idea by day")
+    con.sql("""create table th as select s.*, coalesce(g.execution_grade, 'unrated') ehg
+      from t s left join gh g on g.item_id = s.item_id and g.graded_at = s.snapshot_at""")
+    for where in ("true", "published"):
+        con.sql(f"""select ehg, count(*) ideas, count(*) filter (where bought_qty>0) filled,
+          round(count(*) filter (where outcome='win') / count(*) filter (where bought_qty>0), 3) win_of_filled,
+          round(sum(realised_gp) / count(*))::bigint gp_per_idea, sum(realised_gp) realised,
+          round(sum(realised_gp)/sum(promised_gp), 3) capture
+          from th where {where} group by 1 order by 1""").show()
+    con.sql("""select cast(snapshot_at as date) d, ehg, count(*) ideas,
+      round(count(*) filter (where outcome='win') / count(*) filter (where bought_qty>0), 3) win_of_filled,
+      round(sum(realised_gp) / count(*))::bigint gp_per_idea, round(sum(realised_gp)/sum(promised_gp), 3) capture
+      from th group by 1, 2 order by 1, 2""").show(max_rows=200)
 con.sql(f"copy grades to '{cache}/grades_daily.parquet'")
