@@ -139,14 +139,16 @@ checked as (  -- each candidate's last two hours
     join candidates c on r.item_id = c.item_id and r.h between c.h - 1 and c.h
 ),
 
-ranked as (  -- each side's buckets, most extreme first
+ranked as (  -- each side's buckets, furthest the move's way from that side's median first
     select
         t.*,
         row_number() over (partition by t.item_id, t.hour  -- ties: the heavier, then earlier
-            order by abs(t.hp - k.median_mid) desc nulls last, t.hv desc, t.bucket_start
+            order by k.dir * (t.hp - coalesce(k.median_high, k.median_mid)) desc nulls last,
+                t.hv desc, t.bucket_start
         ) as high_rank,
         row_number() over (partition by t.item_id, t.hour
-            order by abs(t.lp - k.median_mid) desc nulls last, t.lv desc, t.bucket_start
+            order by k.dir * (t.lp - coalesce(k.median_low, k.median_mid)) desc nulls last,
+                t.lv desc, t.bucket_start
         ) as low_rank,
         k.high_buckets,
         k.low_buckets
@@ -186,7 +188,7 @@ checks as materialized (
     from checked k
     left join trimmed t using (item_id, hour)
     left join outage_hours o using (hour)
-    left join (select item_id, hour, any_value(data_grade) as data_grade from grades group by all) g
+    left join (select item_id, hour, max(data_grade) as data_grade from grades group by all) g
         using (item_id, hour)
 ),
 

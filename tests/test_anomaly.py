@@ -242,12 +242,13 @@ def test_stale_side():
     assert_held(make_prices(chain(move(1.2), stops_early)), "stale_side")
 
 
-def test_one_bucket_spike():
-    # Prices are normal except one heavy bucket at twice the price in each hour.
+@pytest.mark.parametrize("factor", [2, 1.02])  # 1.02: smaller than the spread
+def test_one_bucket_spike(factor):
+    # Prices are normal except one heavy bucket at a higher price in each hour.
     def spike(item, b, row):
         if item == TARGET and b in (H - HOUR + 6 * FIVE_MIN, H + 6 * FIVE_MIN):
-            row["avg_high_price"] *= 2
-            row["avg_low_price"] *= 2
+            row["avg_high_price"] *= factor
+            row["avg_low_price"] *= factor
             row["high_volume"] = row["low_volume"] = 500
         return row
 
