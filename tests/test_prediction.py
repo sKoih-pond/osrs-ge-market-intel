@@ -283,7 +283,9 @@ def test_the_contract_refuses_a_malformed_prediction(change):
 
 
 def garbage(grades, rows, params):
-    return {1: {"grade": "A", "p": "high", "band": "0.5-0.6"}}
+    """Every key present, the wrong types: only the contract can refuse it."""
+    wrong = {"p": "high", "band": "0.5-0.6", "band_hit_rate": 2, "band_n": 1.5}
+    return {r["item_id"]: {"grade": "A", **wrong, "band_p10_kept": None} for r in rows}
 
 
 PREDICT = paper.predictions_from
@@ -318,6 +320,8 @@ def test_a_prediction_fault_publishes_the_snapshot_without_it(fault, monkeypatch
     assert doc["ideas"][0]["execution_grade"] == "A"  # the grade is untouched
     event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert event["event"] == "prediction_unavailable"
+    if fault == "garbage":
+        assert "ContractViolation" in event["error"]  # refused by the schema, not a KeyError
 
 
 def test_the_hour_publishes_with_and_without_a_prediction_fault(tmp_path, monkeypatch):
@@ -346,8 +350,10 @@ def test_the_hour_publishes_with_and_without_a_prediction_fault(tmp_path, monkey
     assert ok["prediction"]["available"] is True
     assert ok["ideas"][0]["prediction"]["available"] is True  # item 1: 31 filled ideas, grade A
     assert ok["ideas"][1]["prediction"]["available"] is False  # item 2: no record
-    monkeypatch.setattr(paper, "predictions_from", boom)
-    failed = published("failed")
-    assert failed["prediction"]["available"] is False
-    assert failed["ideas"][0]["execution_grade"] == "A"
-    assert reads == [end, end]  # one record read per hour, shared with the grade
+    for name, fault in (("raises", boom), ("garbage", garbage)):
+        monkeypatch.setattr(paper, "predictions_from", fault)
+        failed = published(name)
+        assert failed["prediction"]["available"] is False
+        assert all("prediction" not in i for i in failed["ideas"])
+        assert failed["ideas"][0]["execution_grade"] == "A"
+    assert reads == [end] * 3  # one record read per hour, shared with the grade

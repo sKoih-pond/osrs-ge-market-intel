@@ -48,12 +48,12 @@ Each idea, `prediction` (present only when the top-level block is available):
 | `available` | true, or false with `reason` `insufficient_history` |
 | `p_profit` | `p`, the chance of profit, 0.01 to 0.99 |
 | `band` | the band of `p` |
-| `band_hit_rate` | the share of the band's published ideas, in the 21 days to `fitted_through`, that made money |
+| `band_hit_rate` | the share of the band's published ideas, in the 21 days to `fitted_through`, that made money (the map's own fitting ideas: see Limits) |
 | `band_n` | how many published ideas those were |
 | `band_p10_kept` | the 10th percentile of realised over promised GP among them (an idea that bought nothing counts as 0); -2.5 means a tenth lost at least 2.5 times what they promised |
 | `params_version` | as above |
 
-The card shows `p` as a whole percent with its band's evidence, for example "Chance of profit: 42%. Of 5,590 published ideas given 40% to 50% in the 21 days to 19 Dec 2026, 44% made money; 1 in 10 lost 4.5 times what they promised, or more." A positive `band_p10_kept` reads "9 in 10 kept at least X% of what they promised", and 0 reads "at least 1 in 10 made nothing or lost money".
+The card shows `p` as a whole percent with its band's evidence, for example "Chance of profit: 42%. Of 5,590 published ideas it put at 40% to 50% in the 21 days to 19 Dec 2026, 44% made money; 1 in 10 lost 4.5 times what they promised, or more." A positive `band_p10_kept` reads "9 in 10 kept at least X% of what they promised", and 0 reads "at least 1 in 10 made nothing or lost money".
 
 ## Evidence
 
@@ -66,4 +66,6 @@ Run once on test days the method had never seen, 12 to 17 December 2026 (UTC), o
 
 - The outcome is `paper-v1`'s simulated fill (at most 10% of the hour's trades at the price), with the biases listed in `docs/methodology/paper_record.md`.
 - Six test days in two calibration weeks, from one market. The ends of the range are thin.
+- The bands' counts, hit rates and 10th percentiles come from the same 21 days of published ideas the map was fitted on, so a band's hit rate sits close to its `p` by construction. The out-of-sample check is the test above, on days the map had not seen.
+- Live, the hour's record lags a replay by about one idea hour: `score_paper` runs after `publish` (`tasks.py`), so the idea hour whose horizon closed just before `h` is scored only after the page is built. The Execution grade reads the same record and lags the same way.
 - The map and bands are frozen at 19 December 2026; the registration refits the map weekly, so a newer parameters file is a rebuild with the same script, not a new method.

@@ -123,7 +123,7 @@ function chance(idea, meta) {
     const [lo, hi] = c.band.split("-").map(Number);
     const to = new Date(meta.fitted_through).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
     p.append(": ", el("strong", { text: whole(c.p_profit) }),
-      `. Of ${gp.format(c.band_n)} published ideas given ${whole(lo)} to ${whole(hi)} in the ${meta.calibration_days} days to ${to}, ` +
+      `. Of ${gp.format(c.band_n)} published ideas it put at ${whole(lo)} to ${whole(hi)} in the ${meta.calibration_days} days to ${to}, ` +
       `${whole(c.band_hit_rate)} made money; ${tenth(c.band_p10_kept)}.`);
   }
   return p;

@@ -33,6 +33,8 @@ def build(probe: dict, version: str, made_by: str) -> dict:
     assert probe["registration"] == "prediction-baseline-v1", probe["registration"]
     end = datetime.fromisoformat(probe["data_end"])
     m = probe["map"]
+    # The probe leaves out a band with no ideas; the page needs all ten.
+    assert len(probe["bands"]) == 10, [b["band"] for b in probe["bands"]]
     return {
         "params_version": version,
         "registration": "docs/registrations/prediction-baseline-v1.md",
