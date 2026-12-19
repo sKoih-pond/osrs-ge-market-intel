@@ -85,7 +85,7 @@ Held back by reason (a row can have several, so these sum to more than 18,288):
 | `one_sided` | 6,649 | 1,789 |
 | `no_history` | 4,905 | 1,822 |
 
-Against the first run, round 2 moved 507 alerts to held back and added none: 550 more `one_bucket_spike` hits (the decoy ranking) and 348 more `one_sided` hits (flat sides on the mid's MAD). The rows match, field for field, the reviewer's own patched run. The 12-bucket outage part and the regime split changed nothing here: the data runs to 11 December 23:55 with no gap in the market's buckets, and every row in the window is in the `measurement-jagex` regime.
+Against the first run, round 2 moved 507 alerts to held back and added none. Across all held-back rows, `one_bucket_spike` hits rose by 550 (the leave-one-out ranking) and `one_sided` hits by 348 (flat sides on the mid's MAD); these counts include rows already held for another reason, so they are not a split of the 507. The rows match, field for field, the reviewer's own patched run. The 12-bucket outage part and the regime split changed nothing here: the data runs to 11 December 23:55 with no gap in the market's buckets, and every row in the window is in the `measurement-jagex` regime.
 
 ### Alerts per day
 
