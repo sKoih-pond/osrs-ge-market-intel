@@ -123,7 +123,7 @@ GP per hour of the sheet (the mean of one sheet traded on its own, every hour) u
 
 **Acting late cost more in the holdout weeks.** For `picks-v1` up to 10 December, where every pick has a late reading, an hour late cost 13% of the paper result, and an hour late at one coin lower cost 20%.
 
-**A second out-of-sample look, on 12 to 17 December** (`docs/evidence/out_of_sample_1217.md`): `picks-v2` was 1,384 GP per hour behind `picks-v1` and missed criteria 1 to 3, with one hour deciding the result.
+**A second out-of-sample look, on 12 to 17 December** (`docs/evidence/out_of_sample_1217.md`): `picks-v2` was 1,384 GP per hour behind `picks-v1` and missed criteria 1 to 3. One hour decided the `paper-v1` result; under matched first it was lower with or without that hour.
 
 ## The 11 December 06:00 UTC sheet under `picks-v2`
 

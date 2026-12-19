@@ -29,7 +29,7 @@ Nobody has tuned anything on the six whole UTC days since: idea hours 12 Decembe
   - The candidate build's own self-check: the `paper-v1` re-score differs from the scored record on 0 of 322,554 rows.
   - Run on the new pull, the evaluator reproduces both halves of `picks_tuning.md`'s results table exactly (tuning: 553 hours, `picks-v1` 128,360; holdout: 346 hours, `picks-v1` 85,662 and `picks-v2` 88,012, better in 98.8% of resamples), every rule and every column.
   - In all 144 hours of the window, the evaluator's `picks-v1` and `picks-v2` sheets equal the repository's own `paper.picks` (0 sheets differ, probes included).
-  - The walk-forward probe, run with its default window, reproduces the grade tables in `paper_record.md` exactly (grade A 165,296 ideas, 49.8% of promise kept daily, 49.5% hourly).
+  - The walk-forward probe, run with its default window, reproduces every grade table in `paper_record.md` exactly: every idea, published ideas, the weekly one-coin split, the 841 items (770 made money), and the hourly shares kept (49.5%, 2.5%, -91.0%).
 
 Commands, from the repository root (`data/sprint_1219/` is git-ignored):
 
@@ -76,7 +76,7 @@ GP per hour of the sheet (up to four members and two free-to-play picks that are
 | Not eligible: no 24 h run-up | 86,375 | 73,404 to 100,056 | +28,690 (99.5%) | 139,119 | -177,974 | -331,185 | 10.9% | 6.0% |
 | Not eligible: liquid buys | 54,744 | 25,281 to 86,846 | -2,941 (37%) | 114,325 | -392,816 | -440,155 | 21.2% | 6.5% |
 
-137 of the 144 hours had a sheet. `picks-v2` was better on 2 days, worse on 3, and the same on 1.
+137 of the 144 hours had a sheet; the other 7 have no ideas in the record at all (see Limits). `picks-v2` was better on 2 days, worse on 3, and the same on 1.
 
 **`picks-v2` against the five criteria on these days:**
 
@@ -100,10 +100,11 @@ Per day. With 21 to 24 sheets a day, the worst 5% of sheets is the single worst 
 | 17 Dec | 83,092 | 83,538 | +447 | 160,828 | 161,858 | -123,184 | -123,184 |
 
 **Where the two sheets differed.**
-- The sheets differed in 11 of the 144 hours (16 of 346 on the holdout). In each, `picks-v2` swapped one pick: 7 of those hours went its way and 4 did not.
-- One hour decided the six days. At 16 December 21:00, `picks-v1` listed Tuna, whose stack was 6.2% of the day's instant-buy volume, so `picks-v2` dropped it. The free-to-play slot then went to Steel bar, whose stack was 0.3%, and it lost 430,000 GP under both readings: a price move, not a stack the market could not take back. That one hour is -398,766 GP against `picks-v2`.
-- Without that hour, `picks-v2` is ahead by about 1,390 GP per hour, close to its holdout gain without 4 December (+510) and its tuning gain (+738). Its matched-first result is still lower without it, by about 2,470 GP per hour, mostly from 12 December 12:00, where the dropped Ardeaglais teleport did far better under matched first than its replacement.
-- This is the holdout's story the other way round. There, one item (Gold ring on 4 December) made `picks-v2` look good; here, one item made it look bad. In both periods the rule changes about one hour in twenty, by one pick, and the result rests on a single large outcome.
+- The sheets differed in 11 of the 144 hours (16 of 346 on the holdout). In each, `picks-v2` swapped one pick. Under `paper-v1`, 7 of those hours went its way and 4 did not; under matched first, 3 went its way, 7 did not and 1 was even.
+- One hour decided the `paper-v1` result. At 16 December 21:00, `picks-v1` listed Tuna, whose stack was 6.2% of the day's instant-buy volume, so `picks-v2` dropped it. The free-to-play slot then went to Steel bar, whose stack was 0.3%, and it lost 430,000 GP under both readings: a price move, not a stack the market could not take back. That one hour is -398,766 GP against `picks-v2`.
+- Without that hour, `picks-v2` is ahead under `paper-v1` by about 1,390 GP per hour, a small gain of the same order as its holdout gain without 4 December (+510) and its tuning gain (+738).
+- **The matched-first shortfall does not rest on that hour.** Without it, `picks-v2` is still about 2,470 GP per hour lower under matched first. Most of that is 12 December 12:00, where the dropped Ardeaglais teleport (6.9% of the day's volume) did far better under matched first than its replacement; without that hour as well, the gap is about 320 GP per hour. The holdout showed the same lean: without 4 December, its matched-first result was 306 lower than `picks-v1`'s. Criteria 1 and 3 turn on the Steel bar hour; criterion 2 does not.
+- On `paper-v1`, this is the holdout's story the other way round. There, one item (Gold ring on 4 December) made `picks-v2` look good; here, one item made it look bad. In both periods the rule changes about one hour in twenty, by one pick, and the paper result rests on a single large outcome.
 
 **Also measured.**
 - **Acting late cost more again.** For `picks-v1`, an hour late kept 43,020 GP per hour (25% less) and an hour late at one coin lower 38,565 (33% less), against 13% and 20% on the holdout and 6% and 17% in the tuning weeks.
@@ -145,18 +146,19 @@ Every idea, graded hourly, day by day:
 
 Graded once a day at 00:00 UTC instead (the paper record's main tables), the order is the same: grade A won 94.3% of the ideas that bought anything and made +5,253 GP per idea (42.8% of promise kept), B 86.8% and +792 (3.7%), C 77.1% and -53,775 (-91.4%). Of the 516 items that carried grade A on at least 10 ideas, 466 made money (90%, against 92% before).
 
-**Grade A's wider-margin ideas are still under the 30% line.** On the daily grade, grade A ideas that are not one-coin kept 27.6% of their promise (24.7% in the week of 14 December), against 36.4% over 3 November to 3 December and 27.3% in its last week. The one-coin ideas kept 90.0% and made 51% of grade A's result. The watch item in `paper_record.md` has not gone away.
+**Grade A's wider-margin ideas are still under the 30% line, taken together.** On the daily grade, grade A ideas that are not one-coin kept 27.6% of their promise over the six days (32.8% on 12 and 13 December, 24.7% on 14 to 17 December), against 36.4% over 3 November to 3 December and 27.3% in its last week. The one-coin ideas kept 90.0% and made 51% of grade A's result. The watch item in `paper_record.md` has not gone away.
 
 ## What this shows
 
 - **`picks-v2` did not repeat its holdout result on these six days.** It was 1,384 GP per hour behind `picks-v1` (2.4%), better in a third of the resamples, lower under matched first and worse in its worst 5% of sheets. It fails three of the five criteria here, where it passed all five on the holdout.
-- **The honest reading has not changed, only its sign this week.** The exit load changes about one hour in twenty, by one pick, and the result turns on whichever single large outcome lands in those hours. Leave out the one Steel bar hour and the small gain of the earlier periods is back. Six days cannot tell a cheap guard from noise. Nothing here is a reason to roll back to `picks-v1`, and nothing is a reason to trust the 5% line more than the tuning note did.
+- **The honest reading has not changed, only its sign this week.** The exit load changed 11 of 144 hours, by one pick each, and the `paper-v1` result turns on whichever single large outcome lands in those hours: leave out the one Steel bar hour and the small gain of the earlier periods is back. Under matched first it leans slightly behind `picks-v1` with or without that hour, as it did on the holdout without 4 December. Six days and 11 differing hours cannot tell a cheap guard from noise. Nothing here is a reason to roll back to `picks-v1`, and nothing is a reason to trust the 5% line more than the tuning note did.
 - **The Execution grade still sorts ideas the way it did.** Over the six days, grade A beat B and C on both win rate and GP per idea, for every idea and for published ideas, graded hourly or daily. Taking every idea, it did so on each of the six days. Grade A's GP per idea was about a fifth lower than before (+5,468 against +6,888) and its share kept fell from 49.5% to 44.7%. Grade C still lost about all it promised (-91.5% against -91.0%), and grade B still kept almost nothing.
 - **The run-up filter is the thing to look at next,** with the trade log to tell the two fill readings apart.
 
 ## Limits
 
-- **Six days.** The day-block bootstrap has only six blocks to draw from, so its share of resamples moves in large steps, and per-day figures rest on 21 to 24 sheets.
+- **Six days, 137 idea hours.** 7 of the 144 hours (14 December 01:00, 07:00 and 15:00, 15 December 10:00, 16 December 12:00 and 14:00, 17 December 12:00) have no ideas in the pulled record, although the task log holds 144 successful publish runs for the window. They count as 0 for both rules, as the pre-registered measure says, so they lower both GP per hour figures alike and do not change the difference. The cause was not looked into here.
+- **Few days for a bootstrap.** The day-block bootstrap has only six blocks to draw from, so its share of resamples moves in large steps, and per-day figures rest on 21 to 24 sheets.
 - **Paper only.** Every result is the `paper-v1` simulation (the 10% queue share) or its matched-first reading. Neither is a real fill; the manual-trade log is the test of which is closer.
 - **The prospects sheets of 13 and 15 December fall in the window.** They were scored like any other hour and do not change the result.
 - **Read after the fact.** The rules were fixed before the window opened, but this note was written after it closed. The run-up filter's result on these days is a third look at the same idea, not a pre-registered test.
