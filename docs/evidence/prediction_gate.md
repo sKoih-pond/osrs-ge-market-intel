@@ -17,7 +17,7 @@ Six days is little evidence, so "not proven" is the likely result, and it will b
 
 ## Method (as registered, and how the probe reads it)
 
-- **Pool:** each hour's published ideas. The Old school bond (the not-flippable list) is left out everywhere, as in every paper summary. In 577 development hours it sat in `casual-v1`'s top 10, so there `casual-v1`'s top 10 is its ten best-ranked flippable ideas (ranks 1 to 11). It does not appear after 4 December in the development data; whether it returns in the test days will only be known from the test run itself.
+- **Pool:** each hour's published ideas. The Old school bond (the not-flippable list) is left out everywhere, as in every paper summary. `casual-v1`'s top 10 is `idea_rank` 1 to 10, as registered. In 577 development hours the bond held one of those ranks, so there `casual-v1` has nine picks. Filling the tenth place from rank 11 is the other reading, and it is reported beside the main figures. The bond does not appear after 4 December in the development data; whether it returns in the test days will only be known from the test run itself.
 - **Weeks:** Monday-start UTC. The week of 10 November starts on Monday 9 November, so the five development weeks start on 9, 16, 23 and 30 November and 7 December. The last one has four days (7 to 10 December), as ideas from 11 December had not closed by 12 December.
 - **Training:** for a week starting at `W`, published ideas from 3 November whose horizon closed at or before `W - 24 hours` (9,306 rows for the first week, 73,580 for the last).
 - **Model:** L2 logistic regression with λ = 1.0 on the coefficients (`0.5 * λ * |b|^2` on the summed log loss), none on the intercept. Newton's method (IRLS), with `X'WX` and `X'(y - p)` summed in DuckDB and the step solved by Gaussian elimination. Every fit stopped in 11 to 13 steps with a largest change below 1e-8, and a final gradient norm below 2e-11.
@@ -31,31 +31,33 @@ Six days is little evidence, so "not proven" is the likely result, and it will b
 
 | Week of | Ideas | Days | Brier model | Brier baseline | Mean daily gain | 90% interval | Precision at 10: model / `casual-v1` | Pass |
 |---|---|---|---|---|---|---|---|---|
-| 9 Nov | 15,840 | 7 | 0.2199 | 0.2255 | +54.8M | +42.1M to +68.9M | 0.649 / 0.423 | yes |
-| 16 Nov | 16,236 | 7 | 0.2194 | 0.2252 | +60.3M | +45.2M to +75.9M | 0.638 / 0.380 | yes |
-| 23 Nov | 15,644 | 7 | 0.2214 | 0.2280 | +33.2M | +17.7M to +49.8M | 0.622 / 0.432 | yes |
-| 30 Nov | 16,602 | 7 | 0.2206 | 0.2254 | +34.8M | +24.7M to +43.7M | 0.599 / 0.405 | yes |
+| 9 Nov | 15,840 | 7 | 0.2199 | 0.2255 | +48.5M | +37.4M to +61.4M | 0.649 / 0.426 | yes |
+| 16 Nov | 16,236 | 7 | 0.2194 | 0.2252 | +57.0M | +42.7M to +71.7M | 0.638 / 0.378 | yes |
+| 23 Nov | 15,644 | 7 | 0.2214 | 0.2280 | +31.3M | +16.0M to +47.4M | 0.622 / 0.424 | yes |
+| 30 Nov | 16,602 | 7 | 0.2206 | 0.2254 | +33.5M | +24.1M to +41.7M | 0.599 / 0.400 | yes |
 | 7 Dec | 9,400 | 4 | 0.2181 | 0.2238 | +33.0M | +14.9M to +49.9M | 0.599 / 0.376 | yes |
-| All 32 days | 73,722 | 32 | 0.2200 | 0.2257 | +44.2M | +37.3M to +51.5M | 0.623 / 0.405 | yes |
+| All 32 days | 73,722 | 32 | 0.2200 | 0.2257 | +41.4M | +34.8M to +48.4M | 0.623 / 0.402 | yes |
+
+Filling `casual-v1`'s tenth place from rank 11 in the bond's 577 hours (160, 164, 155 and 98 hours in the first four weeks, none in the last) adds a pick that loses on average, so the gain is larger: +54.8M, +60.3M, +33.2M, +34.8M and +33.0M a day by week, and +44.2M (+37.3M to +51.5M) over all 32 days. Every week passes under either reading.
 
 All five weights, every development day pooled:
 
 | `a` | Brier model | Brier baseline | Mean daily gain | 90% interval |
 |---|---|---|---|---|
-| 5 | 0.2200 | 0.2259 | +44.2M | +37.3M to +51.5M |
-| 10 | 0.2200 | 0.2257 | +44.2M | +37.3M to +51.5M |
-| 20 | 0.2201 | 0.2259 | +44.2M | +37.3M to +51.6M |
-| 50 | 0.2203 | 0.2262 | +44.3M | +37.4M to +51.7M |
-| 100 | 0.2206 | 0.2269 | +44.1M | +37.3M to +51.4M |
+| 5 | 0.2200 | 0.2259 | +41.3M | +34.8M to +48.3M |
+| 10 | 0.2200 | 0.2257 | +41.4M | +34.8M to +48.4M |
+| 20 | 0.2201 | 0.2259 | +41.4M | +34.8M to +48.4M |
+| 50 | 0.2203 | 0.2262 | +41.5M | +34.9M to +48.5M |
+| 100 | 0.2206 | 0.2269 | +41.3M | +34.8M to +48.2M |
 
-**Where the gain comes from.** `casual-v1`'s top 10 lost about 40.3M GP a day on paper over these weeks, while the candidate's 10 made about 3.9M. Every one of the 32 days favoured the candidate. The gain is mostly losses avoided: the candidate shares only about 27% of its picks with `casual-v1`'s top 10, and its coefficients favour a margin that is small next to the item's price, which wins more often but promises less.
+**Where the gain comes from.** `casual-v1`'s top 10 lost about 37.5M GP a day on paper over these weeks, while the candidate's 10 made about 3.9M. Every one of the 32 days favoured the candidate. The gain is mostly losses avoided: the candidate shares only about 26% of its picks with `casual-v1`'s top 10, and its coefficients favour a margin that is small next to the item's price, which wins more often but promises less.
 
 **Other measures (`a = 10`, all development days):**
 
 - **AUC:** 0.695 for the model, 0.672 for the baseline.
 - **Log loss:** 0.628 for the model, 0.640 for the baseline.
 - **Baseline:** its Brier skill against the window's average rate is +0.087 to +0.107 in each week, and its p0 before calibration scores 0.2332.
-- **Generous fill reading ("matched first"):** the picks were rescored by substitution in `paper.score_sql`, as `picks_candidates.py` does. The gain shrinks to +17.8M a day (+12.7M to +23.6M). Weekly, it ranges from +7.7M (30 November, interval -0.6M to +15.9M) to +29.5M.
+- **Generous fill reading ("matched first"):** the picks were rescored by substitution in `paper.score_sql`, as `picks_candidates.py` does. The gain shrinks to +16.8M a day (+12.0M to +22.2M). Weekly, it ranges from +7.5M (30 November, interval -0.5M to +15.3M) to +26.3M.
 - **Interval coverage:** not applicable, because the candidate gives no interval.
 
 **Calibration of the model** (`a = 10`, all development days; mean `p`, then the observed rate):
@@ -100,19 +102,21 @@ The two largest terms work against each other: a wide margin in coins lowers the
 
 - The running-sum records match `paper.grade_sql` (counts, wins, losses, realised GP and the grade) for every item at three hours (9 November 00:00, 25 November 13:00, 10 December 23:00).
 - The 24-hour instant-buy volume matches picks-v2's `hour_volume` for every idea at 30 November 17:00.
-- Rescoring the picks at the policy's own 10% share reproduces `paper-v1`'s realised GP for all 13,434 of them before the matched-first reading is taken.
+- Rescoring the picks at the policy's own 10% share reproduces `paper-v1`'s realised GP for all 12,981 of them before the matched-first reading is taken.
 - The test path was run on development data twice. With `--test-start 2026-12-07T00:00:00+00:00 --test-end 2026-12-11T00:00:00+00:00` and `a = 20`, it reproduced the development week of 7 December to every reported figure. A rehearsal shaped like the test days, Saturday 5 to Thursday 10 December with `a = 10`, built two calibration maps (weeks of 30 November and 7 December) and gave a baseline to every idea. Its baseline estimates for 7 to 10 December matched the development run's for all 9,400 ideas.
 - Test mode refuses to run without `--alpha`. If the matched-first rescoring fails, it is recorded as not computed and the gate figures are still written.
-- Runtime: 4 minutes 44 seconds for all five weights in the final run (3 minutes 42 seconds and 4 minutes 35 seconds in earlier runs), about 20 seconds of it to build records and features.
+- Runtime: 3 minutes 17 seconds for all five weights in the final run (3 to 5 minutes in earlier runs), about 20 seconds of it to build records and features.
 
 ## Corrections after review
 
-An independent check and a review of the probe found two faults, both fixed before the figures above were taken:
+An independent check and a review of the probe found two faults and one reading that was not the literal one. All three were changed before the figures above were taken:
 
 - **Tied `p0` in the isotonic map.** Ties were pooled only until a backward merge took the first of them into an earlier block; later ideas with the same `p0` then started a block of their own. Ties are common (every item with no record of its own gets its group's rate exactly), so the review counted up to 7,551 of a week's 15,840 baseline estimates that moved. The baseline's Brier moved by at most 0.00005 in any week and weight, and no verdict changed.
 - **An item's side read from the whole file.** The members flag of a group came from every idea of the item in the file, later ones included. One item changed side in development (from members to free-to-play on 30 November), so the old rule kept its record in the members groups after the change. In the test run the same rule could have read a change from the test days. The flag now comes from the item's latest idea at or before the hour; the development figures moved in the fifth decimal place at most.
 
-Two readings stay open for the baseline team, as written: `casual-v1`'s top 10 is filled from rank 11 where the bond held a place in ranks 1 to 10 (left at nine picks, the check put the pooled gain at 41.4M a day, not 44.2M), and the baseline's map for 14 to 17 December uses ideas from 12 and 13 December, which the candidate's single fit does not.
+- **`casual-v1`'s top 10 where the bond held a rank.** The first draft filled the tenth place from rank 11. The registration names `idea_rank` 1 to 10, so that is now the main reading, with nine picks in those hours. This lowers the pooled gain from +44.2M to +41.4M a day (the check had found the same 41.4M); the filled reading is still reported. Keeping the bond in `casual-v1`'s ten at its paper GP would be one-sided, as the candidate cannot pick it, and is not used.
+
+One reading is kept as registered: the baseline's map is fitted for each week, so its map for 14 to 17 December uses ideas from 12 and 13 December, which the candidate's single fit does not.
 
 ## Test days (12 to 17 December): not yet run
 

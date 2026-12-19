@@ -16,7 +16,8 @@ OUT_ideas.parquet (licensed data: keep it out of git).
 
 Readings of the registrations (each is printed in the output too):
 - The Old school bond (not-flippable list) is left out everywhere, as in every paper summary;
-  casual-v1's top 10 is the hour's ten best-ranked flippable published ideas.
+  casual-v1's top 10 is idea_rank 1 to 10 as registered, so nine picks in an hour where the bond
+  held one of those ranks (filling from rank 11 is reported as the other reading).
 - A group is the item's Execution grade at the hour x the idea's own one-coin margin x members;
   a record idea counts towards the group of its own margin, and an item's side (members or
   free-to-play) is the one on its latest idea at or before the hour.
@@ -462,15 +463,18 @@ def boot(gain_by_day):
 
 
 def rankings(ev):
-    """Per hour: the candidate's top 10 by score and casual-v1's ten best ranks, same pool."""
+    """Per hour, from the same pool: the candidate's top 10 by score, casual-v1's idea_rank 1 to
+    10 (nine where the not-flippable bond held one of those ranks), and, as the other reading,
+    casual-v1's ten best flippable ranks (filled from rank 11)."""
     by_hour = {}
     for r in ev:
         by_hour.setdefault(r["snapshot_at"], []).append(r)
-    cand, base = {}, {}
+    cand, base, fill = {}, {}, {}
     for h, rs in by_hour.items():
         cand[h] = sorted(rs, key=lambda r: (-r["_score"], r["item_id"]))[:TOP]
-        base[h] = sorted(rs, key=lambda r: (r["idea_rank"], r["item_id"]))[:TOP]
-    return cand, base
+        fill[h] = sorted(rs, key=lambda r: (r["idea_rank"], r["item_id"]))[:TOP]
+        base[h] = [r for r in fill[h] if r["idea_rank"] <= TOP]
+    return cand, base, fill
 
 
 def gains(cand, base, field):
@@ -487,8 +491,9 @@ def gains(cand, base, field):
 
 def evaluate(ev):
     """Every measure for one block of evaluated ideas (a week, development or the test days)."""
-    cand, base = rankings(ev)
+    cand, base, fill = rankings(ev)
     gain, net = gains(cand, base, "realised_gp")
+    gain_fill, _ = gains(cand, fill, "realised_gp")
     picks_c = [r for h in cand for r in cand[h]]
     picks_b = [r for h in base for r in base[h]]
     both = [r for r in ev if r["_pcal"] is not None]
@@ -524,6 +529,10 @@ def evaluate(ev):
                 for h in cand) / len(picks_c), 4),
         "calibration_model": bands([r["_p"] for r in ev], [r["y"] for r in ev]),
         "interval_coverage": "not applicable: the candidate gives no interval",
+        "casual_v1_filled_from_rank_11": {
+            "hours_short_of_10": sum(1 for h in base if len(base[h]) < TOP),
+            "mean_daily_gain": round(sum(gain_fill.values()) / len(gain_fill)),
+            "gain_ci90": boot(gain_fill)["ci90"]},
     }
     out["gate"] = {
         "gain_lower_end_above_0": ci["ci90"][0] > 0,
@@ -706,8 +715,9 @@ def main():
         "readings": [
             "Weeks are Monday-start UTC; the week of 10 November starts Monday 9 November.",
             "Not-flippable ideas (Old school bond) are left out of records, groups, training, the "
-            "pool and both rankings; casual-v1's top 10 is the ten best idea_rank among the hour's "
-            "flippable published ideas.",
+            "pool and both rankings; casual-v1's top 10 is idea_rank 1 to 10 of the hour's "
+            "flippable published ideas, so nine picks where the bond held one of those ranks "
+            "(filling from rank 11 is reported as the other reading).",
             "A group is the item's Execution grade at the hour x the idea's own one-coin margin x "
             "members; record ideas count towards the group of their own margin, and an item's "
             "side is the one on its latest idea at or before the hour. With an empty group, m_g "
