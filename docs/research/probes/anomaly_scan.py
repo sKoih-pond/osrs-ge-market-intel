@@ -81,15 +81,19 @@ for code in anomaly.REASONS:
 only = Counter(r["reasons"][0] for r in Hb if len(r["reasons"]) == 1)
 print("  held back by that reason alone:", dict(only))
 
-runs = [r for r in A if r["persistence_hours"] == anomaly.PERSIST_HOURS]
+# An episode starts at an alert whose item did not alert the same way in the hour before.
+seen = {(r["item_id"], r["hour"], r["direction"]) for r in A}
+runs = [r for r in A if (r["item_id"], r["hour"] - timedelta(hours=1), r["direction"]) not in seen]
 days = Counter(r["hour"].date() for r in A)
 new = Counter(r["hour"].date() for r in runs)
 items = {}
 for r in A:
     items.setdefault(r["hour"].date(), set()).add(r["item_id"])
-print("day | alert item-hours | runs reaching two hours | items")
+print("day | alert item-hours | alert episodes starting | items")
 for d in sorted(days):
     print(f"  {d} | {days[d]:,} | {new[d]:,} | {len(items[d]):,}")
+print(f"alert episodes {len(runs):,}; alerts with a flat side history (MAD 0): "
+      f"{sum('flat' in r['evidence'][1] for r in A):,}")
 graded = Counter(r["data_grade"] for r in A)
 print("alert Data grades:", dict(graded))
 up = sum(r["direction"] == "up" for r in A)
@@ -103,7 +107,7 @@ print("persistence (6 = 6 or more):", dict(sorted(pers.items())))
 names = dict(con.sql(f"select item_id, any_value(name) from {snap} group by 1").fetchall())
 runs.sort(key=lambda r: (r["hour"], r["item_id"]))
 pick = [runs[round(i * (len(runs) - 1) / 19)] for i in range(20)] if len(runs) >= 20 else runs
-print("20 alerts: the first alert hour of every run, evenly spaced in time order")
+print("20 alerts: the first hour of every alert episode, evenly spaced in time order")
 for r in pick:
     name = names.get(r["item_id"], f"item {r['item_id']}")
     print(f"| {name} ({r['item_id']}) | {r['hour']:%d %b %H:%M} | {r['direction']} | "
