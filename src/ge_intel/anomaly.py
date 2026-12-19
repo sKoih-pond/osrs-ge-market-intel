@@ -115,7 +115,7 @@ moves as (
     where mid is not null and median_mid is not null and mid <> median_mid
 ),
 
-runs as (  -- consecutive moved hours the same way: an island keeps h - row_number constant
+runs as materialized (  -- moved hours in a row the same way: h - row_number is constant
     select
         * exclude (island),
         row_number() over (partition by item_id, dir, island order by h) as run_hours
@@ -142,10 +142,12 @@ checked as (  -- each candidate's last two hours
 ranked as (  -- each side's buckets, most extreme first
     select
         t.*,
+        row_number() over (partition by t.item_id, t.hour  -- ties: the heavier, then earlier
+            order by abs(t.hp - k.median_mid) desc nulls last, t.hv desc, t.bucket_start
+        ) as high_rank,
         row_number() over (partition by t.item_id, t.hour
-            order by abs(t.hp - k.median_mid) desc nulls last) as high_rank,
-        row_number() over (partition by t.item_id, t.hour
-            order by abs(t.lp - k.median_mid) desc nulls last) as low_rank,
+            order by abs(t.lp - k.median_mid) desc nulls last, t.lv desc, t.bucket_start
+        ) as low_rank,
         k.high_buckets,
         k.low_buckets
     from trades t
@@ -170,7 +172,7 @@ outage_hours as (
     group by 1
 ),
 
-checks as (
+checks as materialized (
     select
         k.*,
         coalesce(o.outage_buckets, 0) as outage_buckets,
@@ -254,7 +256,7 @@ def _evidence(r: dict, grade: str) -> list[str]:
     pct = 100 * (r["mid"] / r["median_mid"] - 1)
     z = f"robust z {r['z']:+.1f}" if r["z"] is not None else "no robust z: flat history"
     sides = ", ".join(
-        f"{name} z {v:+.1f}" if v is not None else f"{name} z none"
+        f"{name} z {v:+.1f}" if v is not None else f"{name} history flat (MAD 0)"
         for name, v in (("instant-buy", r["high_z"]), ("instant-sell", r["low_z"]))
     )
     return [
