@@ -419,6 +419,8 @@ def shadow_casual_v2(ctx: Context, start: datetime, end: datetime) -> dict:
         return {"skipped": f"{SWITCH}=off"}
     try:
         return shadow_hour(ctx, start, end)
-    except Exception as exc:  # the shadow must never cost the hour (registration, check a)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:  # a panic inside delta-rs is a BaseException (pyo3)
         print(json.dumps({"event": "shadow_unavailable", "error": repr(exc)}), flush=True)
         return {"unavailable": repr(exc)}

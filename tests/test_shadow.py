@@ -275,6 +275,23 @@ def test_the_top_10_breaks_ties_by_item_id(monkeypatch):
     assert out[10] is None and out[11] is None
 
 
+def test_the_frozen_artefact_scores_the_hand_built_hour(rows):
+    """Pinned with the committed artefact (its SHA-256 is in the registration): a change to the
+    features, the standardisation or the coefficients moves these."""
+    out = {o["item_id"]: o for o in shadow.score_hour(shadow.load_model(), list(rows.values()))}
+    expected = {  # p_model, p_baseline, loss_size, score, candidate_rank
+        1: (0.13137078723114157, 0.2274741506646972, 300.0, -208.04044893820088, 2),
+        2: (0.9995305280619887, 0.99, 2650.0, 8.751204644889997, 1),
+        3: (0.14690595927451985, 0.17482517482517482, 5000.0, -4252.248667292693, 3),
+    }
+    for item, (p, pb, big_l, score, rank) in expected.items():
+        o = out[item]
+        assert o["p_model"] == pytest.approx(p, rel=1e-9)
+        assert o["p_baseline"] == pytest.approx(pb, rel=1e-12)
+        assert o["loss_size"] == big_l and o["candidate_rank"] == rank
+        assert o["score"] == pytest.approx(score, rel=1e-9)
+
+
 def lake_with_inputs(root):
     ctx = make_context(root, now=H + timedelta(minutes=12))
     ctx.lake.write(SNAPSHOT, pa.Table.from_pylist(IDEAS), partition_by=["snapshot_date"])
@@ -351,6 +368,34 @@ def test_r2_requests_are_bounded_and_a_local_lake_is_left_as_it_is(tmp_path):
     assert limited.storage_options == {"AWS_REGION": "auto", **shadow.R2_LIMITS}
     assert r2.storage_options == {"AWS_REGION": "auto"}  # the run's own lake is unchanged
     assert limited.commits is r2.commits  # the shadow's commit is in the run's record
+
+
+class RustPanic(BaseException):
+    """What pyo3 raises for a panic inside delta-rs: not an Exception."""
+
+
+def _panic(*args, **kwargs):
+    raise RustPanic("called `Option::unwrap()` on a `None` value")
+
+
+def test_a_panic_inside_the_engine_cannot_fail_the_run(lake_root, monkeypatch, capsys):
+    monkeypatch.setattr(shadow, "shadow_hour", _panic)
+    publish = dataclasses.replace(tasks.REGISTRY["publish"], fn=_publish)
+    monkeypatch.setitem(tasks.REGISTRY, "publish", publish)
+    ctx = make_context(lake_root)
+    assert tasks.hourly(ctx, FIXTURE_END, only={"publish", "shadow_casual_v2"}) == 0
+    runs = {r["task"]: r for r in ctx.lake.read(ops.TASK_RUNS).to_pylist()}
+    assert runs["hourly"]["status"] == runs["shadow_casual_v2"]["status"] == "success"
+    assert "RustPanic" in capsys.readouterr().out
+
+
+def test_an_interrupt_still_stops_the_task(monkeypatch):
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(shadow, "shadow_hour", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        shadow.shadow_casual_v2(None, H - HOUR, H)
 
 
 def test_the_shadow_runs_after_publish_and_score_paper():

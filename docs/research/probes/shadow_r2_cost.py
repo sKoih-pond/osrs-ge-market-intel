@@ -13,7 +13,7 @@ The layout follows the writers and the maintenance as they run in production:
 - gold/market_snapshot (idea rows only here; production also holds the hour's other items):
   one commit per hour, partitioned by snapshot_date, compacted weekly;
 - gold/paper_record: one commit per hourly run, partitioned by snapshot_date, compacted daily;
-- gold/shadow_scores: one commit per hour, compacted weekly.
+- gold/shadow_scores: one commit per hour, compacted weekly, with a week of it before the hour.
 Each table checkpoints every 10th version (lake.CHECKPOINT_EVERY), as Lake.write does.
 
 usage: PYTHONPATH=src .venv/bin/python docs/research/probes/shadow_r2_cost.py --data DIR
@@ -39,6 +39,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import duckdb
+import pyarrow as pa
 
 from ge_intel import cost_guard, paper, shadow
 from ge_intel.build import SNAPSHOT
@@ -294,6 +295,32 @@ def build_layout(con, lake, hour):
         t += HOUR
 
 
+def shadow_rows(hours, sha):
+    """A logged hour's shape: 100 rows per hour (synthetic values; only the files matter)."""
+    rows = [{"snapshot_at": h, "snapshot_date": h.date(), "item_id": i, "idea_rank": i,
+             "p_model": 0.5, "p_baseline": 0.5, "loss_size": 1.0, "score": 1.0,
+             "candidate_rank": i if i <= 10 else None, "model_version": "casual-v2/2026-12-19",
+             "artefact_sha256": sha, "logged_at": h + timedelta(minutes=12)}
+            for h in hours for i in range(1, 101)]
+    return pa.Table.from_pylist(rows, schema=shadow.SCHEMA)
+
+
+def build_shadow_log(lake, hour, sha):
+    """A week and more of the shadow's own commits: one file a day before the weekly
+    compaction, one per hour since, up to the hour before."""
+    weekly = monday(hour)
+    d = weekly - timedelta(days=7)
+    while d < weekly:
+        lake.write(shadow.TABLE, shadow_rows([d + k * HOUR for k in range(24)], sha),
+                   mode="append", partition_by=["snapshot_date"])
+        d += DAY
+    t = weekly
+    while t < hour:
+        lake.write(shadow.TABLE, shadow_rows([t], sha), mode="append",
+                   partition_by=["snapshot_date"])
+        t += HOUR
+
+
 def files(root, table):
     return sum(1 for p in (root / table).rglob("*.parquet") if "_delta_log" not in str(p))
 
@@ -320,6 +347,7 @@ def main():
         local = Lake(root=str(root), store=LocalStore(root))
         t0 = time.time()
         build_layout(con, local, h)
+        build_shadow_log(local, h, shadow.load_model()["sha256"])
         # the hour before was logged by the run before (one shadow file in the table already)
         proc, port, ops = serve(root)
         options = {"AWS_ENDPOINT_URL": f"http://127.0.0.1:{port}",
