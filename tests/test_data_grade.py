@@ -29,21 +29,28 @@ PRICE_HOUR = BUCKETS[-12:]
 INCOMPLETE = "source data incomplete for the last 24 hours"
 PRICE_HOUR_BAD = "price hour incomplete or hit a source outage"
 
-# item: (edge, expected grade, two-sided hours, minutes since the staler side traded,
-# price-hour instant-sell price against a 24-hour median of 1,000)
+# item: (edge, expected grade, hours each side traded in the last 24, minutes since each side
+# last traded, each side's price-hour price), each pair as (instant buy, instant sell). The
+# 24-hour medians are 1,200 and 1,000.
 ITEMS = {
-    101: ("every input inside A", "A", 24, 5, 1000),
-    102: ("23 two-sided hours", "B", 23, 5, 1000),
-    103: ("10 minutes since trade", "A", 24, 10, 1000),
-    104: ("11 minutes since trade", "B", 24, 11, 1000),
-    105: ("5.0% from the median", "A", 24, 5, 1050),
-    106: ("5.1% from the median", "B", 24, 5, 1051),
-    107: ("30 minutes since trade", "B", 24, 30, 1000),
-    108: ("31 minutes since trade", "C", 24, 31, 1000),
-    109: ("10.0% from the median", "B", 24, 5, 1100),
-    110: ("10.1% from the median", "C", 24, 5, 1101),
-    111: ("16 two-sided hours", "B", 16, 5, 1000),
-    112: ("15 two-sided hours", "C", 15, 5, 1000),
+    101: ("every input inside A", "A", (24, 24), (5, 5), (1200, 1000)),
+    102: ("23 two-sided hours", "B", (24, 23), (5, 5), (1200, 1000)),
+    103: ("10 minutes since trade", "A", (24, 24), (10, 10), (1200, 1000)),
+    104: ("11 minutes since trade", "B", (24, 24), (11, 11), (1200, 1000)),
+    105: ("5.0% from the median", "A", (24, 24), (5, 5), (1200, 1050)),
+    106: ("5.1% from the median", "B", (24, 24), (5, 5), (1200, 1051)),
+    107: ("30 minutes since trade", "B", (24, 24), (30, 30), (1200, 1000)),
+    108: ("31 minutes since trade", "C", (24, 24), (31, 31), (1200, 1000)),
+    109: ("10.0% from the median", "B", (24, 24), (5, 5), (1200, 1100)),
+    110: ("10.1% from the median", "C", (24, 24), (5, 5), (1200, 1101)),
+    111: ("16 two-sided hours", "B", (24, 16), (5, 5), (1200, 1000)),
+    112: ("15 two-sided hours", "C", (24, 15), (5, 5), (1200, 1000)),
+    # The inputs are worst-of-two-sides, so each side must be able to set them on its own.
+    113: ("instant sell staler, 11 minutes", "B", (24, 24), (5, 11), (1200, 1000)),
+    114: ("instant buy staler, 11 minutes", "B", (24, 24), (11, 5), (1200, 1000)),
+    115: ("instant buy 5.5% below its median", "B", (24, 24), (5, 5), (1137, 1000)),
+    116: ("instant sell 5.3% below its median", "B", (24, 24), (5, 5), (1200, 950)),
+    117: ("instant buy in 23 hours only", "B", (23, 24), (5, 5), (1200, 1000)),
 }
 # Manifests: (buckets not recorded, buckets recorded as an outage). The edges build holds
 # 259 of 288, one of them an outage outside the price hour, so it pins the passing side too.
@@ -58,32 +65,32 @@ MANIFESTS = {
 def write_lake(root) -> Lake:
     lake = Lake(root=str(root), store=LocalStore(root))
     prices, latest, items = [], [], []
-    for item, (edge, _, two_sided, minutes, sell_now) in ITEMS.items():
+    for item, (edge, _, (buy_hours, sell_hours), (buy_min, sell_min), now) in ITEMS.items():
         for i, b in enumerate(BUCKETS):
-            sells = i // 12 >= 24 - two_sided  # the sell side trades in the last N hours only
+            buys, sells = (i // 12 >= 24 - h for h in (buy_hours, sell_hours))  # last N hours
+            buy, sell = now if b in PRICE_HOUR else (1200, 1000)
             prices.append(
                 {
                     "bucket_start": b,
                     "bucket_date": b.date(),
                     "item_id": item,
-                    "avg_high_price": 1200.0,
-                    "high_volume": 10,
-                    "avg_low_price": (sell_now if b in PRICE_HOUR else 1000.0) if sells else None,
+                    "avg_high_price": float(buy) if buys else None,
+                    "high_volume": 10 if buys else 0,
+                    "avg_low_price": float(sell) if sells else None,
                     "low_volume": 10 if sells else 0,
                     "regime_id": "measurement-jagex",
                 }
             )
-        last = FETCHED - timedelta(minutes=minutes)
         latest.append(
             {
                 "snapshot_at": END,
                 "snapshot_date": END.date(),
                 "fetched_at": FETCHED,
                 "item_id": item,
-                "high": 1200,
-                "high_time": last,
-                "low": sell_now,
-                "low_time": last,
+                "high": now[0],
+                "high_time": FETCHED - timedelta(minutes=buy_min),
+                "low": now[1],
+                "low_time": FETCHED - timedelta(minutes=sell_min),
             }
         )
         items.append(
@@ -145,12 +152,14 @@ def marts(tmp_path_factory):
 
 @pytest.mark.parametrize("item", ITEMS, ids=[v[0] for v in ITEMS.values()])
 def test_each_threshold_edge_lands_on_its_side(marts, item):
-    edge, grade, two_sided, minutes, sell_now = ITEMS[item]
+    edge, grade, hours, minutes, (buy, sell) = ITEMS[item]
     row = marts["edges"][item]
-    # The lake puts the item exactly on the edge, so a pass is not a near miss.
-    assert row["two_sided_hours_24h"] == two_sided
-    assert row["minutes_since_trade"] == minutes
-    assert row["price_deviation_pct"] == round((sell_now / 1000 - 1) * 100, 1)
+    # The lake puts the item exactly on the edge, so a pass is not a near miss. Each input is
+    # the worse side: fewer hours, the older trade, the larger move either way.
+    assert row["two_sided_hours_24h"] == min(hours)
+    assert row["minutes_since_trade"] == max(minutes)
+    moves = (buy / 1200, 1200 / buy, sell / 1000, 1000 / sell)
+    assert row["price_deviation_pct"] == round((max(moves) - 1) * 100, 1)
     assert row["data_grade"] == grade, row["data_grade_reason"]
 
 

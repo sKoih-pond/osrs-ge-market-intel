@@ -218,3 +218,15 @@ The edges, with the grade each side lands on:
 | Recorded buckets in the window | 259, one an outage: A | 258: every row C |
 
 Two more cases withhold every row as C: a bucket missing from the price hour, and an outage bucket in the price hour. The edge values are written into the test, so a retune fails it until the methodology and the tests change together.
+
+Each input is the worse of the two sides, so five more items move one side only, and each lands on B:
+
+| Item | Pins |
+|---|---|
+| Instant sell last traded 11 minutes ago, instant buy 5 | the staler side sets minutes since trade |
+| Instant buy last traded 11 minutes ago, instant sell 5 | the same, from the other side |
+| Instant buy 5.5% below its median | the buy side counts, and a fall counts as much as a rise |
+| Instant sell 5.3% below its median | a fall on the sell side counts too |
+| Instant buy traded in 23 hours, instant sell in 24 | an hour is two-sided only if both sides traded |
+
+Each threshold moved one unit either way, each comparison flipped, and each of these input definitions changed (the newer trade in place of the older, one side only, the sign of a move kept), fails at least one test. The one change that passes is dropping the "time of last trade is known" guard from the A rule, which changes nothing: an unknown time already falls through to B.
