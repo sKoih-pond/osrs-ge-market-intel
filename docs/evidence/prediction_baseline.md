@@ -108,11 +108,20 @@ Rule 1, development part: Brier skill on published ideas is above 0 in **every**
 2. **The group.** One-coin is a property of the idea at the hour, so the group at hour `h` is the items whose idea at `h` shares grade, margin and members; `m_g` pools their whole records (`sum k / sum n`). Each idea's own `members` value is used (one item changed it). In the live parameters, where the data's end has no ideas, each item is placed by its latest idea. That moves the unrated groups a long way (unrated wider members 0.445 at the end against 0.324 at the last idea hour, since every item counts, not only those with an idea), and the graded groups by up to 2 points. The cards should compute `m_g` from the live hour's ideas, as the method does, not read it from the parameters.
 3. **Skill reference.** The pooled hit rate of that week's published calibration ideas. The all-ideas figures use the same reference. A figure over several weeks gives each idea its own week's reference.
 4. **Choosing `a`.** The Brier score pooled over every published idea of the development weeks, not a mean of weekly scores. A tie would go to the smaller `a`.
-5. **The map between and outside its blocks.** A step: `p0` takes the value of the last block that starts at or below it, and the first block's value below the first. The live parameters hold the block starts.
+5. **The map between and outside its blocks.** A step: `p0` takes the value of the last block that starts at or below it, and the first block's value below the first. The live parameters hold the block starts. The registration names pool-adjacent-violators, whose fit is a step; joining block ends with straight lines (as some libraries do) would be an added assumption. It would move `p` for 1,878 of the 668,585 evaluated ideas (114 published), and the weekly published figures by at most 0.0001 (2 November: Brier 0.2293, skill 0.0829).
 6. **"Horizon closed before the week started"** is read as `horizon < week start`, and "the 21 days before" as `snapshot_at >= week start - 21 days`.
 7. **The data's end** is `paper.data_end`'s definition, the newest price bucket plus 5 minutes (12 December 00:00 here), capped at the development boundary in development mode.
-8. **Precision at 10** is each hour's share, averaged over the hours. Before 4 December an hour whose top ten held the Old school bond has nine flippable ideas there, so the share is of nine.
+8. **Precision at 10** is each hour's share, averaged over the hours, as "the share of each hour's published ideas ranked 1 to 10" reads. Before 4 December an hour whose top ten held the Old school bond has nine flippable ideas there, so the share is of nine. Pooling every top-ten idea instead would read 0.424 for 23 November and 0.400 for 30 November (0.4239 and 0.3995 against 0.4241 and 0.3990) and leave the other weeks unchanged.
 9. **Ideas with no `p0`** (no record anywhere yet, 19 October 23:00 to 20 October 23:00) are left out of calibration; none falls in an evaluated week.
+10. **No record, or no group rate.** An idea whose item has no record (`n = 0`) gets `p0 = m_g`, as registered: 676 ideas in the evaluated weeks, 38 of them published. When the group has no record either, "the pooled rate of all records at `h`" is read as `sum k / sum n` over every flippable item's record at `h`, not only the items with an idea at `h`. This touches 22 ideas in the evaluated weeks, none published, so the reading cannot move a published figure here.
+
+## Independent checks
+
+Three checks were run on the development data after the probe was written. None found a defect, and the probe was not changed.
+
+- **Re-derivation.** A separate script built from the registration and `paper.grade_sql` (a literal self-join for the 14-day record, its own pool-adjacent-violators fit and metrics) matched every compared figure to 4 decimals (251 figures: every week, both populations, every reliability band, the Brier by `a` and the calibration set sizes) and `p0` and `p` for all 668,585 evaluated ideas to 1e-9. Its author had seen this probe's readings before writing their own, so the agreement confirms the code more than the readings.
+- **Look-ahead.** In a copy of the development data, every outcome whose horizon closed after a cut-off was changed. No record, grade, group rate, `p0`, map or `p` at or before the cut-off moved; one hour after it, 659 of 667 ideas did, so a leak of one hour would have shown.
+- **Statistics.** Brier, AUC (by average ranks, a different method), log loss, precision at 10, the bands, P(fill), P(profit given fill), the skill references and the weekly maps were recomputed from the predictions and agree to 6 decimals. The Murphy parts add up to the Brier score within rounding in every entry, and `p0`, grade and group agree with `paper.grade_sql` at four further hours.
 
 ## Test days (12 to 17 December): not yet run
 
@@ -135,7 +144,7 @@ PYTHONPATH=src $SPRINT/.venv/bin/python docs/research/probes/prediction_baseline
   --params-out $SPRINT/data/sprint_1219/out/a1_dev_params.json
 ```
 
-It reads only `paper_scored.parquet` (and the newest price bucket for the data's end), prints the SHA-256 and row count of each input, and checks itself before it reports: the grade equals `paper.grade_sql` for every item at five hours, `p0` equals a brute-force count at one hour, and the Murphy parts add up to the Brier score. The development run took 64 seconds. Its inputs:
+It reads only `paper_scored.parquet` (and the newest price bucket for the data's end), prints the SHA-256 and row count of each input, and checks itself before it reports: the grade equals `paper.grade_sql` for every item at five hours, `p0` equals a brute-force count at one hour, and the Murphy parts add up to the Brier score. The development run takes about a minute (50 seconds on the last run); a re-run gave the same figures, parameters and per-idea predictions. Its inputs:
 
 | File | Rows | SHA-256 |
 |---|---|---|
