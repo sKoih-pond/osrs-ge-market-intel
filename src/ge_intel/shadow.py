@@ -12,7 +12,9 @@ the probe computes them for every hour, so the two can be checked against each o
 The task runs after `publish` and `score_paper` (the record at the hour includes the idea hour
 25 hours back, which that run's `score_paper` writes) and is fail soft: any fault is logged as
 `shadow_unavailable` and the task still succeeds, so the hour, the on-time record and alerting
-are as they would be without it. `GE_SHADOW_CASUAL_V2=off` switches it off (docs/runbook.md).
+are as they would be without it. Against R2 it runs in a child process stopped at its own time
+limit, so a slow store cannot hold the run past its step's timeout. `GE_SHADOW_CASUAL_V2=off`
+switches it off (docs/runbook.md).
 """
 
 from __future__ import annotations
@@ -22,8 +24,9 @@ import dataclasses
 import hashlib
 import json
 import math
+import multiprocessing
 import os
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -45,9 +48,13 @@ PRICE_WINDOW = timedelta(days=7)
 # about 25 hours later, an hour that went live late a little after that.
 RECENT_IDEAS = timedelta(hours=26)
 # Each R2 request gives up within about a minute (the client's defaults retry for 3 minutes).
-# A store that stalls after the hour went live then costs the shadow its hour, never the step's
-# 12-minute timeout, which would kill the run before it records anything, its publish included.
 R2_LIMITS = {"timeout": "30s", "connect_timeout": "5s", "max_retries": "2", "retry_timeout": "30s"}
+# The whole task's time against R2, enforced by stopping its process (`run_limited`): 3 minutes,
+# and never more than 2 past the run's budget (tasks.RUN_BUDGET). The step's 12-minute timeout
+# leaves about 4 minutes after the budget, and a step it kills records nothing, the hour's
+# publish included. A store that answers slowly then costs the shadow its hour, never the run.
+LIMIT = timedelta(minutes=3)
+PAST_BUDGET = timedelta(minutes=2)
 TS = pa.timestamp("us", tz="UTC")
 SCHEMA = pa.schema(
     [
@@ -388,14 +395,12 @@ def bounded(lake: Lake) -> Lake:
     return dataclasses.replace(lake, storage_options={**lake.storage_options, **R2_LIMITS})
 
 
-def shadow_hour(ctx: Context, start: datetime, end: datetime) -> dict:
+def shadow_hour(lake: Lake, end: datetime, now: datetime, metadata: dict) -> dict:
     """Score the hour ending at `end` and append it to the shadow table, once."""
     model = load_model()
-    lake = bounded(ctx.lake)
     if logged(lake, end, model["sha256"]):
         return {"hour": iso(end), "logged": 0, "reason": "already logged"}
     rows = score_hour(model, hour_rows(end, *read_inputs(lake, end)))
-    now = ctx.now()
     for r in rows:
         r |= {
             "snapshot_date": r["snapshot_at"].date(),
@@ -408,17 +413,70 @@ def shadow_hour(ctx: Context, start: datetime, end: datetime) -> dict:
         pa.Table.from_pylist(rows, schema=SCHEMA),
         mode="append",
         partition_by=["snapshot_date"],
-        metadata=ctx.metadata("shadow_casual_v2", start, end),
+        metadata=metadata,
     )
     return {"hour": iso(end), "logged": len(rows), "model_version": model["model_version"]}
 
 
+def time_limit(ctx: Context) -> float:
+    """Seconds the task may take (`LIMIT`, `PAST_BUDGET`)."""
+    now = datetime.now(UTC)
+    until = now + LIMIT
+    if ctx.deadline is not None:
+        until = min(until, ctx.deadline + PAST_BUDGET)
+    return max(0.0, (until - now).total_seconds())
+
+
+def _answer(conn, fn, *args) -> None:
+    try:
+        out = (True, fn(*args))
+    except BaseException as exc:
+        out = (False, repr(exc))
+    conn.send(out)
+
+
+def run_limited(seconds: float, fn, *args):
+    """`fn(*args)` in a new process, stopped after `seconds` (TimeoutError); a fault in it comes
+    back as a RuntimeError with its repr. A thread could not be stopped, and one left inside
+    delta-rs when the run exits can abort the interpreter, and the exit code with it. Spawned,
+    never forked: the run's own process holds delta-rs's threads."""
+    mp = multiprocessing.get_context("spawn")
+    receive, send = mp.Pipe(duplex=False)
+    child = mp.Process(target=_answer, args=(send, fn, *args), daemon=True)
+    child.start()
+    send.close()
+    try:
+        if not receive.poll(seconds):
+            raise TimeoutError(f"no answer within {seconds:.0f} s; stopped")
+        ok, value = receive.recv()  # EOFError if the process died without answering
+    finally:
+        child.kill()
+        child.join()
+        receive.close()
+    if not ok:
+        raise RuntimeError(value)
+    return value
+
+
+def _in_child(lake: Lake, *args) -> dict:
+    return {**shadow_hour(lake, *args), "commits": lake.commits}
+
+
 def shadow_casual_v2(ctx: Context, start: datetime, end: datetime) -> dict:
-    """The hourly task: fail soft, so a fault here never fails the run (ADR-0010 shadow)."""
+    """The hourly task: fail soft, so a fault here never fails the run (ADR-0010 shadow).
+    Against R2 it runs in a child process stopped at `time_limit`; a local lake, which cannot
+    stall, in this one."""
     if os.environ.get(SWITCH, "").strip().lower() == "off":
         return {"skipped": f"{SWITCH}=off"}
     try:
-        return shadow_hour(ctx, start, end)
+        lake = bounded(ctx.lake)
+        args = (end, ctx.now(), ctx.metadata("shadow_casual_v2", start, end))
+        if not lake.storage_options:
+            return shadow_hour(lake, *args)
+        child_lake = dataclasses.replace(lake, store=None, commits=[])
+        out = run_limited(time_limit(ctx), _in_child, child_lake, *args)
+        ctx.lake.commits.extend(out.pop("commits"))
+        return out
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as exc:  # a panic inside delta-rs is a BaseException (pyo3)

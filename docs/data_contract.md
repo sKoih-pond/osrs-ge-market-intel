@@ -37,7 +37,7 @@ The paper record (AT7, ADR-0022): every published idea scored 24 hours after it 
 
 ## Not published: `gold/shadow_scores`
 
-A lake table, not part of the v1 contract: nothing in it reaches a published file. `casual-v2`'s shadow week (ADR-0010, `docs/registrations/casual-v2-shadow.md`) appends one row per published idea each hour, scored by the frozen model. Partitioned by `snapshot_date`, one commit an hour, never deleted, and an hour already logged is never rewritten. Columns:
+A lake table, not part of the v1 contract: nothing in it reaches a published file. `casual-v2`'s shadow week (ADR-0010, `docs/registrations/casual-v2-shadow.md`) appends one row per published idea each hour, scored by the frozen model. Partitioned by `snapshot_date`, one commit an hour, never deleted or compacted, and an hour already logged is never rewritten. Columns:
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -52,7 +52,7 @@ A lake table, not part of the v1 contract: nothing in it reaches a published fil
 | `candidate_rank` | int32 | 1 to 10 for `casual-v2`'s top 10 of the hour, else null |
 | `model_version` | string | `casual-v2/2026-12-19` |
 | `artefact_sha256` | string | SHA-256 of `src/ge_intel/models/casual-v2.json` |
-| `logged_at` | timestamp (UTC) | when the hourly run wrote the row |
+| `logged_at` | timestamp (UTC) | when the hourly run's task started for the hour, before it read its inputs |
 
 ## Field definitions
 

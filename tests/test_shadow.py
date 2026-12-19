@@ -6,6 +6,7 @@ import json
 import math
 import re
 import statistics
+import time
 from datetime import UTC, datetime, timedelta
 from importlib import resources
 from pathlib import Path
@@ -389,13 +390,13 @@ def test_a_panic_inside_the_engine_cannot_fail_the_run(lake_root, monkeypatch, c
     assert "RustPanic" in capsys.readouterr().out
 
 
-def test_an_interrupt_still_stops_the_task(monkeypatch):
+def test_an_interrupt_still_stops_the_task(tmp_path, monkeypatch):
     def interrupt(*args):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(shadow, "shadow_hour", interrupt)
     with pytest.raises(KeyboardInterrupt):
-        shadow.shadow_casual_v2(None, H - HOUR, H)
+        shadow.shadow_casual_v2(make_context(tmp_path), H - HOUR, H)
 
 
 def test_the_shadow_runs_after_publish_and_score_paper():
@@ -406,16 +407,98 @@ def test_the_shadow_runs_after_publish_and_score_paper():
     assert set(task.upstream) == {"publish", "score_paper"}
 
 
-def test_the_kill_switch_turns_the_task_off(monkeypatch):
+def test_the_kill_switch_turns_the_task_off(tmp_path, monkeypatch):
     called = []
-    monkeypatch.setattr(shadow, "shadow_hour", lambda *a: called.append(a))
+    monkeypatch.setattr(shadow, "shadow_hour", lambda *a: called.append(a) or {})
     monkeypatch.setenv(shadow.SWITCH, "off")
     assert shadow.shadow_casual_v2(None, H - HOUR, H) == {"skipped": "GE_SHADOW_CASUAL_V2=off"}
     assert called == []
     for value in ("", "on"):  # unset in the workflow: the variable arrives empty
         monkeypatch.setenv(shadow.SWITCH, value)
-        shadow.shadow_casual_v2(None, H - HOUR, H)
+        shadow.shadow_casual_v2(make_context(tmp_path), H - HOUR, H)
     assert len(called) == 2
+
+
+def _stall(*args):
+    time.sleep(60)
+
+
+def test_the_task_has_its_own_time_limit(tmp_path):
+    ctx = make_context(tmp_path)
+    assert shadow.time_limit(ctx) == pytest.approx(180, abs=1)  # no run budget: 3 minutes
+    ctx.deadline = datetime.now(UTC) + timedelta(seconds=10)
+    assert shadow.time_limit(ctx) == pytest.approx(130, abs=1)  # 2 minutes past the budget
+    ctx.deadline = datetime.now(UTC) - timedelta(minutes=5)
+    assert shadow.time_limit(ctx) == 0.0
+
+
+def test_a_child_process_answers_and_carries_its_fault():
+    assert shadow.run_limited(60, math.sqrt, 4.0) == 2.0
+    with pytest.raises(RuntimeError, match="ValueError"):
+        shadow.run_limited(60, math.sqrt, -1.0)
+
+
+def test_a_child_past_its_limit_is_stopped():
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError):
+        shadow.run_limited(1, time.sleep, 60)
+    assert time.monotonic() - t0 < 30  # stopped, not waited for
+
+
+def test_the_child_process_logs_the_hour_and_hands_back_its_commit(tmp_path):
+    ctx = lake_with_inputs(tmp_path / "lake")
+    child_lake = dataclasses.replace(ctx.lake, store=None, commits=[])
+    meta = ctx.metadata("shadow_casual_v2", H - HOUR, H)
+    out = shadow.run_limited(120, shadow._in_child, child_lake, H, ctx.now(), meta)
+    assert out["logged"] == 3
+    assert [c["table"] for c in out["commits"]] == [shadow.TABLE]
+    assert len(logged_rows(ctx)) == 3
+
+
+def test_a_stalled_shadow_against_r2_is_stopped_and_the_run_succeeds(
+    lake_root, monkeypatch, capsys
+):
+    """A store that answers, but slowly: the task is stopped at its limit, and the publish, the
+    run's record and its exit code are as they would be without it."""
+    r2 = dataclasses.replace  # the R2 path: a lake with storage options
+    monkeypatch.setattr(shadow, "bounded", lambda lake: r2(lake, storage_options={"x": "y"}))
+    monkeypatch.setattr(shadow, "_in_child", _stall)
+    monkeypatch.setattr(shadow, "time_limit", lambda ctx: 2.0)
+    publish = dataclasses.replace(tasks.REGISTRY["publish"], fn=_publish)
+    monkeypatch.setitem(tasks.REGISTRY, "publish", publish)
+    ctx = make_context(lake_root)
+    t0 = time.monotonic()
+    assert tasks.hourly(ctx, FIXTURE_END, only={"publish", "shadow_casual_v2"}) == 0
+    assert time.monotonic() - t0 < 30
+    runs = {r["task"]: r for r in ctx.lake.read(ops.TASK_RUNS).to_pylist()}
+    assert runs["hourly"]["status"] == runs["publish"]["status"] == "success"
+    assert runs["shadow_casual_v2"]["status"] == "success"
+    assert "TimeoutError" in json.loads(runs["shadow_casual_v2"]["detail"])["unavailable"]
+    assert '"event": "shadow_unavailable"' in capsys.readouterr().out
+
+
+def test_the_weekly_maintenance_leaves_the_shadow_log_alone(tmp_path, monkeypatch):
+    """A broken shadow log cannot fail the run through `maintain`, switched on or off."""
+    from ge_intel import maintain
+
+    assert shadow.TABLE not in maintain.TABLES + maintain.DAILY_TABLES
+    ctx = lake_with_inputs(tmp_path / "lake")
+    assert shadow.shadow_casual_v2(ctx, H - HOUR, H)["logged"] == 3
+    lost = next((tmp_path / "lake" / shadow.TABLE).rglob("*.parquet"))
+    one = pa.Table.from_pylist(logged_rows(ctx)[:1], schema=shadow.SCHEMA)
+    ctx.lake.write(shadow.TABLE, one, mode="append", partition_by=["snapshot_date"])
+    lost.unlink()  # a live file lost: compacting the day would fail
+    monday = datetime(2026, 12, 21, 1, tzinfo=UTC)
+    for value in ("off", ""):
+        monkeypatch.setenv(shadow.SWITCH, value)
+        run = make_context(tmp_path / "lake", now=monday + timedelta(minutes=12))
+        assert tasks.hourly(run, monday, only={"maintain", "shadow_casual_v2"}, force=True) == 0
+        runs = {
+            r["task"]: r
+            for r in run.lake.read(ops.TASK_RUNS).to_pylist()
+            if r["run_id"] == run.run_id
+        }
+        assert runs["maintain"]["status"] == runs["hourly"]["status"] == "success"
 
 
 def test_the_workflow_passes_the_kill_switch_to_the_run():

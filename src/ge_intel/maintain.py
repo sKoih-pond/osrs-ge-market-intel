@@ -37,12 +37,9 @@ from ge_intel.ingest import BUCKETS, ITEMS, LATEST, PRICES, PRICES_SCHEMA, Conte
 from ge_intel.lake import ZSTD
 from ge_intel.ops import TASK_RUNS
 from ge_intel.paper import RECORD
-from ge_intel.shadow import TABLE as SHADOW
 
 RETENTION_HOURS = 7 * 24
-# RECORD and the shadow log are never deleted; the shadow log is compacted weekly (one small
-# file an hour, read only to see whether its hour is logged).
-TABLES = (PRICES, BUCKETS, LATEST, ITEMS, SNAPSHOT, TASK_RUNS, RECORD, SHADOW)
+TABLES = (PRICES, BUCKETS, LATEST, ITEMS, SNAPSHOT, TASK_RUNS, RECORD)  # RECORD is never deleted
 # One small file per commit and read every hour: the manifest and the run log (unpartitioned,
 # about 170 and 370 files a week), and the paper record, whose grade and page read its recent
 # days each hour (ADR-0022). Compacted daily too.

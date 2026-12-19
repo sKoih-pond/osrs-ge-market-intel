@@ -13,7 +13,8 @@ The layout follows the writers and the maintenance as they run in production:
 - gold/market_snapshot (idea rows only here; production also holds the hour's other items):
   one commit per hour, partitioned by snapshot_date, compacted weekly;
 - gold/paper_record: one commit per hourly run, partitioned by snapshot_date, compacted daily;
-- gold/shadow_scores: one commit per hour, compacted weekly, with a week of it before the hour.
+- gold/shadow_scores: one commit per hour, never compacted (the maintenance leaves it alone),
+  from the Monday a week before the hour's week.
 Each table checkpoints every 10th version (lake.CHECKPOINT_EVERY), as Lake.write does.
 
 usage: PYTHONPATH=src .venv/bin/python docs/research/probes/shadow_r2_cost.py --data DIR
@@ -306,15 +307,8 @@ def shadow_rows(hours, sha):
 
 
 def build_shadow_log(lake, hour, sha):
-    """A week and more of the shadow's own commits: one file a day before the weekly
-    compaction, one per hour since, up to the hour before."""
-    weekly = monday(hour)
-    d = weekly - timedelta(days=7)
-    while d < weekly:
-        lake.write(shadow.TABLE, shadow_rows([d + k * HOUR for k in range(24)], sha),
-                   mode="append", partition_by=["snapshot_date"])
-        d += DAY
-    t = weekly
+    """A week and more of the shadow's own commits, one file an hour, up to the hour before."""
+    t = monday(hour) - timedelta(days=7)
     while t < hour:
         lake.write(shadow.TABLE, shadow_rows([t], sha), mode="append",
                    partition_by=["snapshot_date"])
@@ -329,7 +323,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, type=Path)
     ap.add_argument("--work", required=True, type=Path)
-    ap.add_argument("--hours", default="2026-12-14T01:00:00+00:00,2026-12-17T12:00:00+00:00,"
+    ap.add_argument("--hours", default="2026-12-14T02:00:00+00:00,2026-12-17T13:00:00+00:00,"
                                         "2026-12-13T23:00:00+00:00")
     args = ap.parse_args()
     con = duckdb.connect()
