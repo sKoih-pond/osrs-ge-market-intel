@@ -24,7 +24,7 @@ Written 19 December 2026, before any code for the shadow exists and before any s
 
 A row **counts** only if all of these hold, so no row can be written before the merge, or after its outcome is known, and still count:
 - it carries the SHA-256 above;
-- it was logged within the hour after its idea hour (`logged_at < snapshot_at + 1 hour`, which covers the `:06` and `:26` runs of the hour; a backfill of an older hour never counts);
+- it was logged within the hour after its idea hour (`logged_at < snapshot_at + 1 hour`, which covers the `:06` and `:26` runs of the hour; a backfill of an older hour never counts). On the run log from 20 October to 19 December 2026, the first publishing run of every one of the 1,442 published hours had finished its last task within 35 minutes of the hour's end, so a shadow after it would have logged in time;
 - the run that logged it is a GitHub Actions run of `main` from the merge on: the `shadow_casual_v2` row in `ops/task_runs` with `interval_end = snapshot_at`, status `success` and `logged` above 0 in its `detail`, with `orchestrator = 'github-actions'` and a `code_version` among `git rev-list --first-parent <merge commit>~1..origin/main` (the merge commit and the commits of `main` after it). A dispatch from another branch, a dispatch of an older hour and `ge-intel run` by hand all fail this test.
 
 The query, with `shadow_scores` (`gold/shadow_scores`), `task_runs` (`ops/task_runs`) and `main_commits(sha)` (the `git rev-list` above) loaded. It gives the same answer in any session time zone (`tests/test_shadow.py` runs it under Sydney's):
