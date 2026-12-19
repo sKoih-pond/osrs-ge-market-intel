@@ -161,16 +161,18 @@ def test_259_recorded_buckets_one_an_outage_still_grade(marts):
 
 
 @pytest.mark.parametrize(
-    "build, reason",
+    "build, reason, buckets",
     [
-        ("258 recorded", INCOMPLETE),
-        ("price hour missing a bucket", PRICE_HOUR_BAD),
-        ("outage in the price hour", PRICE_HOUR_BAD),
+        ("258 recorded", INCOMPLETE, (258, 0)),
+        ("price hour missing a bucket", PRICE_HOUR_BAD, (287, 0)),
+        ("outage in the price hour", PRICE_HOUR_BAD, (287, 1)),
     ],
 )
-def test_an_incomplete_window_withholds_every_row(marts, build, reason):
+def test_an_incomplete_window_withholds_every_row(marts, build, reason, buckets):
     rows = marts[build]
     assert len(rows) == len(ITEMS) and {r["data_grade"] for r in rows.values()} == {"C"}
+    # The rerun read this manifest, not the one before it.
+    assert {(r["buckets_ok_24h"], r["outage_buckets_24h"]) for r in rows.values()} == {buckets}
     # An item already C on its own input keeps that reason after the 24-hour window check.
     otherwise = {i for i, v in ITEMS.items() if v[1] != "C" or reason == INCOMPLETE}
     assert {rows[i]["data_grade_reason"] for i in otherwise} == {reason}

@@ -24,11 +24,15 @@ ADR-0009 says the Data grade is validated by a "monthly check that grade C rows 
 
 - **The ordering holds every week.** A drifts less than B, and B less than C, on both the median and the 90th percentile. Both sides trade again most often for A, then B, then C.
 - **A still meets its criterion.** Its median next-hour drift is 0.83% to 0.93% each week, well under the 2% tax.
-- **C meets its criterion at each cut, not as a whole.**
-  - Quoted C item-hours trade on both sides again 67.0% to 68.8% of the time each week. That is just above two in three.
-  - All C item-hours, including those missing a side, trade again 32% of the time.
-  - At the cuts themselves, the criterion still holds. At 15 two-sided hours both sides trade again 65.3% of the time, against 69.5% at 16. Measured at the hour boundary as derived, 30 to 45 minutes since trade gives 64.1%, against 74.3% at 20 to 30.
-  - Quoted C sits above two in three because it also holds the rows withheld for sitting more than 10% from their median. That rule was cut on drift, not on trading again: those rows trade again 94.2% of the time, but drift a median 11.74%.
+- **C: met on all C rows, missed on quoted C rows, met at each cut.** The criterion is that both sides trade again less than two times in three.
+  - **All C item-hours**, including those missing a side in the price hour, trade again 32% of the time. The criterion is met in every week.
+  - **Quoted C item-hours** trade again 67.0% to 68.8% of the time each week. That is just above two in three, so on these rows the criterion is missed in every week, narrowly.
+  - **At the cuts themselves, it still holds.** At 15 two-sided hours both sides trade again 65.3% of the time, against 69.5% at 16. Measured at the hour boundary as derived, 30 to 45 minutes since trade gives 64.1%, against 74.3% at 20 to 30.
+  - **Two rules lift quoted C above two in three.**
+    - Rows withheld for sitting more than 10% from their median trade again 94.2% of the time. That rule was cut on drift, not on trading again, and they drift a median 11.74%.
+    - Rows withheld for staleness trade again 78.1% of the time.
+    - Without either group, quoted C would trade again under two in three: 56.2% without the first, 64.7% without the second.
+  - **Why 78.1% and not 64.1%.** The 78.1% is measured at publication, about 8 minutes after the hour, on rows that have already passed the 16-hour coverage rule, so the thinnest items are gone. The 64.1% is measured at the hour boundary, on all quoted rows.
 - **Every derived cut is still where the data puts it** (tables below). 24 of 24 two-sided hours is still the only coverage under 2% median drift. 10 minutes and 5% are still the last bands under 2%. More than 10% from the median is still where drift passes twice the tax: 6.69% at 10% to 15%, against 3.82% at 5% to 10%.
 
 ## By grade, whole period
@@ -178,7 +182,6 @@ There are 688,593 mart idea rows in the period. The regrade found every one of t
 - **The logic is exact.** Given the mart's own staleness, the regrade matches the mart's grade on every idea row. Every input that comes from the 5-minute buckets matches too.
 - **The gap is staleness.** It comes from the proxy alone:
   - A 5-minute bucket cannot place a trade inside its 5 minutes, so the 10-minute line is where most disagreements fall. They run both ways (18,158 A to B, 24,191 B to A), so the A and B shares are about right overall.
-  - About 8% of idea rows show a trade in the buckets at least 5 minutes newer than the one `/latest` reported.
 - **Absent buckets.** 45 buckets have no rows in the data. The mart's window counts show they were recorded as empty outages, not left unrecorded. The first run assumed the opposite, and 20 hours on 24 and 25 November disagreed until it was corrected.
 - **Hours without mart rows.** 27 of the 960 hours have no mart rows. Each has an outage bucket in its price hour, so every item is C and the hour has no ideas to keep. The regrade finds no A or B rows in any of them.
 
@@ -186,7 +189,7 @@ There are 688,593 mart idea rows in the period. The regrade found every one of t
 
 Six weeks after it was set, on data it never saw, the Data grade still does what it says. Prices quoted at grade A barely move in the next hour: a median 0.9%, with nine in ten moves under about 4%. At grade B they move about twice as much. At grade C (quoted) they move a median 6%, and one in ten moves more than 47%. The order holds in every week. Each threshold still sits where the October data put it: on the derivation's tables, none would move.
 
-The one criterion that reads differently is C's. The October rule asked each input whether both sides trade again less than two times in three, and at each cut they still do. Grade C as a whole also holds rows withheld for an outlying price, which trade again readily but at a different price. So quoted C rows trade again 68% of the time, while C as a whole trades again 32% of the time. That is a reading of the criterion, not a fault in the grade. For C, the drift is the measure that matters.
+The one criterion that reads differently is C's. Across all C rows it is met: they trade again 32% of the time. On quoted C rows it is narrowly missed, at 68%. The October rule asked each input whether both sides trade again less than two times in three, and at each cut they still do. Quoted C also holds rows withheld for an outlying price, which trade again readily but at a different price, and rows withheld for staleness measured at publication. That is a reading of the criterion, not a fault in the grade. For the outlying prices, the drift is the measure that matters.
 
 ## Limits
 
