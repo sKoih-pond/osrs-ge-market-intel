@@ -465,6 +465,12 @@ def test_each_paper_step_takes_its_own_number_of_paths(argv):
     assert exc.value.code == 2
 
 
+def test_the_other_paper_steps_still_read_their_cache(tmp_path):
+    # An empty cache is not ready, as before, with --cache on either side of the step.
+    assert cli.main(["paper", "score", "--cache", str(tmp_path)]) == 4
+    assert cli.main(["paper", "--cache", str(tmp_path), "score"]) == 4
+
+
 def test_the_backtest_waits_for_its_inputs(tmp_path, capsys):
     path = tmp_path / "plans.json"
     path.write_text(json.dumps(plans(pick(1, 100, 110, 10))))

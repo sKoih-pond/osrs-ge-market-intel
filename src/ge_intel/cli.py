@@ -183,26 +183,19 @@ def run_history(
 PICKS_MAX_AGE = timedelta(hours=2)  # the page's own staleness limit (AT3)
 
 
-def paper_lake() -> tuple[str, dict[str, str] | None]:
-    """The lake `paper pull` reads: GE_LAKE_ROOT, or R2 with its credentials from the
-    environment."""
-    root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
-    options = None
-    if root.startswith("s3://"):
-        from ge_intel.lake import r2_storage_options
-
-        options = r2_storage_options(
-            os.environ["CLOUDFLARE_ACCOUNT_ID"],
-            os.environ["R2_ACCESS_KEY_ID"],
-            os.environ["R2_SECRET_ACCESS_KEY"],
-        )
-    return root, options
-
-
 def run_paper(step: str, cache: Path) -> int:
     """Local and read only: nothing here writes to the lake or publishes."""
     if step == "pull":
-        root, options = paper_lake()
+        root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
+        options = None
+        if root.startswith("s3://"):
+            from ge_intel.lake import r2_storage_options
+
+            options = r2_storage_options(
+                os.environ["CLOUDFLARE_ACCOUNT_ID"],
+                os.environ["R2_ACCESS_KEY_ID"],
+                os.environ["R2_SECRET_ACCESS_KEY"],
+            )
         tasks.log("paper", step=step, rows=paper.pull(cache, root, options))
         exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
         return 0
@@ -250,8 +243,17 @@ def run_sheet_backtest(step: str, paths: list[Path]) -> int:
 
     plans = sheet_backtest.load_plans(paths[0])
     folder = paths[1]
-    if step == "backtest-pull":
-        root, options = paper_lake()
+    if step == "backtest-pull":  # the lake `paper pull` reads, the same way
+        root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
+        options = None
+        if root.startswith("s3://"):
+            from ge_intel.lake import r2_storage_options
+
+            options = r2_storage_options(
+                os.environ["CLOUDFLARE_ACCOUNT_ID"],
+                os.environ["R2_ACCESS_KEY_ID"],
+                os.environ["R2_SECRET_ACCESS_KEY"],
+            )
         report = sheet_backtest.pull(plans, folder, root, options)
         tasks.log("paper", step=step, report=report)
         exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
