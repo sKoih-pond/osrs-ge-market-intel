@@ -340,6 +340,19 @@ def test_a_raising_shadow_cannot_fail_the_run_or_delay_the_publish(lake_root, mo
     assert '"event": "shadow_unavailable"' in capsys.readouterr().out
 
 
+def test_r2_requests_are_bounded_and_a_local_lake_is_left_as_it_is(tmp_path):
+    from ge_intel.lake import Lake
+    from ge_intel.objects import LocalStore
+
+    local = Lake(root=str(tmp_path), store=LocalStore(tmp_path))
+    assert shadow.bounded(local) is local
+    r2 = Lake(root="s3://b", store=LocalStore(tmp_path), storage_options={"AWS_REGION": "auto"})
+    limited = shadow.bounded(r2)
+    assert limited.storage_options == {"AWS_REGION": "auto", **shadow.R2_LIMITS}
+    assert r2.storage_options == {"AWS_REGION": "auto"}  # the run's own lake is unchanged
+    assert limited.commits is r2.commits  # the shadow's commit is in the run's record
+
+
 def test_the_shadow_runs_after_publish_and_score_paper():
     names = list(tasks.REGISTRY)
     assert names[-2:] == ["score_paper", "shadow_casual_v2"]

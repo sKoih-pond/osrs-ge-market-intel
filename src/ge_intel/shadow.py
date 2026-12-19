@@ -18,6 +18,7 @@ are as they would be without it. `GE_SHADOW_CASUAL_V2=off` switches it off (docs
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import hashlib
 import json
 import math
@@ -32,6 +33,7 @@ import pyarrow.compute as pc
 from ge_intel import paper
 from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import PRICES, Context
+from ge_intel.lake import Lake
 from ge_intel.policies import CASUAL_V1
 from ge_intel.timegrid import iso
 
@@ -42,6 +44,10 @@ PRICE_WINDOW = timedelta(days=7)
 # Ideas not scored yet still give an item's side at the hour: an idea hour enters the record
 # about 25 hours later, an hour that went live late a little after that.
 RECENT_IDEAS = timedelta(hours=26)
+# Each R2 request gives up within about a minute (the client's defaults retry for 3 minutes).
+# A store that stalls after the hour went live then costs the shadow its hour, never the step's
+# 12-minute timeout, which would kill the run before it records anything, its publish included.
+R2_LIMITS = {"timeout": "30s", "connect_timeout": "5s", "max_retries": "2", "retry_timeout": "30s"}
 TS = pa.timestamp("us", tz="UTC")
 SCHEMA = pa.schema(
     [
@@ -375,12 +381,20 @@ def logged(lake, hour: datetime, sha: str) -> bool:
     return table is not None and table.num_rows > 0
 
 
+def bounded(lake: Lake) -> Lake:
+    """The lake with each R2 request bounded (`R2_LIMITS`); a local lake as it is."""
+    if not lake.storage_options:
+        return lake
+    return dataclasses.replace(lake, storage_options={**lake.storage_options, **R2_LIMITS})
+
+
 def shadow_hour(ctx: Context, start: datetime, end: datetime) -> dict:
     """Score the hour ending at `end` and append it to the shadow table, once."""
     model = load_model()
-    if logged(ctx.lake, end, model["sha256"]):
+    lake = bounded(ctx.lake)
+    if logged(lake, end, model["sha256"]):
         return {"hour": iso(end), "logged": 0, "reason": "already logged"}
-    rows = score_hour(model, hour_rows(end, *read_inputs(ctx.lake, end)))
+    rows = score_hour(model, hour_rows(end, *read_inputs(lake, end)))
     now = ctx.now()
     for r in rows:
         r |= {
@@ -389,7 +403,7 @@ def shadow_hour(ctx: Context, start: datetime, end: datetime) -> dict:
             "artefact_sha256": model["sha256"],
             "logged_at": now,
         }
-    ctx.lake.write(
+    lake.write(
         TABLE,
         pa.Table.from_pylist(rows, schema=SCHEMA),
         mode="append",
