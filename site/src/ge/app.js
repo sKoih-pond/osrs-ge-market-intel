@@ -208,20 +208,17 @@ function pct(x, none) {
   return x === null ? none : `${x.toFixed(1)}%`;
 }
 
+// Plain text, not amount(): each cell stays on one line and the table scrolls inside its region.
 function accuracyRow(label, a) {
-  return el(
-    "tr",
-    {},
-    el("th", { scope: "row", text: label }),
-    el("td", {}, amount(a.ideas)),
-    el("td", {}, `${pct(a.fill_rate_percent)} (`, amount(a.filled), ")"),
-    el("td", { text: `${pct(a.profit_rate_percent)} (${pct(a.win_rate_of_filled_percent, "none")} of filled)` }),
-    a.top10_ideas
-      ? el("td", {}, `${pct(a.top10_profit_rate_percent)} of `, amount(a.top10_ideas))
-      : el("td", { text: "none in the top 10" }),
-    el("td", { text: pct(a.median_kept_percent, "nothing promised") }),
-    el("td", {}, amount(a.promise_mae_gp)),
-  );
+  const cells = [
+    gp.format(a.ideas),
+    `${pct(a.fill_rate_percent)} (${gp.format(a.filled)})`,
+    `${pct(a.profit_rate_percent)} (${pct(a.win_rate_of_filled_percent, "none")} of filled)`,
+    a.top10_ideas ? `${pct(a.top10_profit_rate_percent)} of ${gp.format(a.top10_ideas)}` : "none in the top 10",
+    pct(a.median_kept_percent, "nothing promised"),
+    gp.format(a.promise_mae_gp),
+  ];
+  return el("tr", {}, el("th", { scope: "row", text: label }), ...cells.map((text) => el("td", { text })));
 }
 
 const OUTCOME = { win: "won", loss: "lost", flat: "broke even", no_fill: "bought nothing" };
