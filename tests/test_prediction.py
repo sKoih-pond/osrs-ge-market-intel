@@ -219,6 +219,13 @@ def test_the_shipped_parameters_load_and_are_aggregates_only():
     assert paper.PREDICTION_PARAMS.parent == paper.SEED.parent  # ships inside the package
 
 
+def test_the_pages_round_the_test_band_gap_up_not_down():
+    # The largest gap in a test band of 200 or more was 2.97 points (0.1-0.2): "2.9" understates it.
+    for page in ("site/src/ge/methodology/index.html", "docs/methodology/prediction.md"):
+        text = (publish.ROOT / page).read_text()
+        assert "within 3 points" in text and "2.9 points" not in text, page
+
+
 # --- The contract ------------------------------------------------------------------------------
 
 
