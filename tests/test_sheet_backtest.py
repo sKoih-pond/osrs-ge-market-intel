@@ -105,6 +105,8 @@ def test_fractional_seconds_count_and_an_exact_boundary_stays():
     _, listed, sent = sb.starts(con, sheet)
     assert listed == H + 15 * M  # 10:10:00.012768 is after 10:10
     assert sent == exact  # 10:10:00 exactly stays
+    sheet = plans(sent_at=exact + timedelta(microseconds=10_000))["sheets"][0]
+    assert sb.starts(con, sheet)[2] == H + 15 * M  # sent at 10:10:00.01 starts at 10:15
 
 
 # --- One plan, one reading -----------------------------------------------------------------
@@ -115,14 +117,21 @@ def test_the_buy_is_10_percent_of_the_qualifying_volume_rounded_down_once():
         [
             bucket(1, T0 - 5 * M, low=90, low_volume=10_000),  # before the start: not counted
             bucket(1, T0, low=101, low_volume=10_000),  # above the buy price
-            bucket(1, T0 + 5 * M, low=100, low_volume=335),  # 33.5 so far
-            bucket(1, T0 + 10 * M, low=99, low_volume=335),  # 67 in all
+            bucket(1, T0 + 5 * M, low=100, low_volume=336),  # 33.6 so far
+            bucket(1, T0 + 10 * M, low=99, low_volume=336),  # 67.2 in all
             bucket(1, T0 + 4 * 60 * M, low=90, low_volume=10_000),  # the window has closed
         ]
     )
     r = play(con, 100, 110, 1_000)
-    # floor(0.1 x 670) = 67, not 33 + 33 bucket by bucket; complete at the end of 10:20.
+    # floor(0.1 x 672) = 67, not 33 + 33 bucket by bucket nor 68 rounded up; complete at the end
+    # of 10:20.
     assert r["bought"] == 67 and r["buy_done"] == "10 Nov 10:25" and r["cost"] == 6_700
+
+
+def test_the_entry_window_is_four_hours():
+    con = connect([bucket(1, T0 + 235 * M, low=100, low_volume=100)])  # 13:55, the last bucket
+    r = play(con, 100, 110, 10)
+    assert r["bought"] == 10 and r["buy_done"] == "10 Nov 14:10"
 
 
 def test_a_smaller_stack_completes_at_the_first_bucket_whose_running_share_reaches_it():
@@ -144,7 +153,8 @@ def test_target_sales_count_only_after_the_buy_completed_and_before_the_horizon(
             bucket(1, T0 + 5 * M, high=110, high_volume=200),  # 20 sold
             bucket(1, T0 + 10 * M, high=109, high_volume=1_000),  # under the target
             bucket(1, T0 + DAY - 5 * M, high=110, high_volume=100),  # 30 in all
-            bucket(1, T0 + DAY, high=200, high_volume=10_000),  # at the horizon: too late
+            # At the horizon: too late to sell and outside the forced exit's last hour.
+            bucket(1, T0 + DAY, high=200, high_volume=10_000, low=10, low_volume=10_000),
             bucket(1, T0 + DAY - 30 * M, low=99, low_volume=10),  # forced exit at 99
         ]
     )
@@ -171,11 +181,24 @@ def test_the_forced_exit_is_the_last_hours_vwap_summed_exactly():
     assert r["gp"] == 10 * (93 - 1 - 100)
 
 
+def test_the_forced_exit_vwap_is_rounded_down_not_to_the_nearest():
+    horizon = T0 + DAY
+    con = connect(
+        [
+            bucket(1, T0, low=100, low_volume=100),
+            bucket(1, horizon - 50 * M, low=95.7, low_volume=3),
+            bucket(1, horizon - 10 * M, low=96.9, low_volume=7),
+        ]
+    )
+    assert play(con, 100, 110, 10)["forced_price"] == 96  # 96.54 rounds down
+
+
 def test_with_no_instant_sell_in_the_last_hour_the_last_one_before_is_used():
     con = connect(
         [
             bucket(1, T0, low=1_000, low_volume=100),
             bucket(1, T0 + 5 * 60 * M, low=940.6, low_volume=5),  # the last instant sell
+            bucket(1, T0 + DAY + 5 * M, low=500, low_volume=5),  # after the horizon: not used
         ]
     )
     r = play(con, 1_000, 1_100, 10)
@@ -229,12 +252,30 @@ def test_the_matched_first_reading_takes_everything_strictly_past_the_price():
 
 
 def test_a_window_past_the_data_is_cut_and_marked_incomplete():
-    con = connect([bucket(1, T0, low=100, low_volume=100)], far=False)
+    con = connect(
+        [
+            bucket(1, T0, low=100, low_volume=100),  # 10 bought by 10:15
+            bucket(1, T0 + 60 * M, low=90, low_volume=10),
+            bucket(1, T0 + 65 * M, low=95, low_volume=30),  # the data ends at 11:20
+        ],
+        far=False,
+    )
     r = play(con, 100, 110, 10)
     assert not r["window_complete"] and r["horizon"] == "11 Nov 10:10 UTC"
-    # Forced out at the data's end, from what there is.
-    assert r["forced_out"] == 10 and r["forced_price"] == 100
+    # Forced out at the data's end, at the VWAP of the hour before it: (900 + 2,850) / 40.
+    assert (r["forced_out"], r["forced_price"]) == (10, 93)
+    assert r["forced_price_source"] == "last hour's VWAP"
     out = sb.run(con, plans(pick(1, 100, 110, 10)))
+    assert out["window_complete"] is False
+
+
+def test_a_window_ending_exactly_at_the_data_is_complete_and_the_result_needs_every_row():
+    # The data ends at 11 Nov 10:10, the listed horizon; the sent horizon is 10 minutes later.
+    con = connect([bucket(1, T0, low=100, low_volume=100), bucket(2, T0 + DAY - 5 * M)], far=False)
+    out = sb.run(con, plans(pick(1, 100, 110, 10)))
+    item = out["sheets"][0]["items"][0]
+    assert item["as_listed"]["screener"]["window_complete"] is True
+    assert item["as_sent"]["screener"]["window_complete"] is False
     assert out["window_complete"] is False
 
 
@@ -357,9 +398,47 @@ def test_without_an_official_record_the_check_says_it_was_not_read():
     assert out["official_check"] == "NOT MATCHED: see items"
 
 
+def test_the_report_prints_every_plan_and_reading_the_verdict_and_the_totals():
+    prices = [
+        bucket(1, T0, low=100, low_volume=200),
+        bucket(1, T_SENT, low=99, low_volume=100, high=111, high_volume=100),
+        bucket(1, T0 + DAY - 30 * M, low=95, low_volume=10),
+    ]
+    official = record(
+        1, bought_qty=20, sold_qty=10, forced_qty=10, forced_price=95, realised_gp=20
+    ) | {"feasible_quantity": 20}
+    sheet = plans(pick(1, 100, 110, 20, sent={"buy": 100, "sell": 110, "qty": 10}))
+    lines = sb.report(sb.run(connect(prices, official=[official]), sheet))
+    # As listed, screener: 20 bought in the 10:10 bucket, 10 sold at 10:20, 10 forced out at 95:
+    # 10 x (110 - 2 - 100) + 10 x (95 - 1 - 100) = +20. Matched first buys only the 100 at 99,
+    # done at 10:25, after the only sale. The cut stack and the listed size start at 10:20.
+    row = "item 1              {:19s} {:13s} 100/110 x{} from {}: bought {} (10 Nov {}), "
+    rest = "sold {}, forced {} at 95 -> {} GP  complete=True"
+    expected = [
+        "data_end 2026-11-12T10:05:00+00:00 | window_complete True | official_check match",
+        "== test: live at 2026-11-10T10:09:30+00:00, t0 listed 10:10, sent 10:20",
+        *(
+            (row + rest).format(*r)
+            for r in [
+                ("as_listed", "screener", 20, "10:10", 20, "10:15", 10, 10, "+20"),
+                ("as_listed", "matched_first", 20, "10:10", 20, "10:25", 0, 20, "-120"),
+                ("as_sent", "screener", 10, "10:20", 10, "10:25", 0, 10, "-60"),
+                ("as_sent", "matched_first", 10, "10:20", 10, "10:25", 0, 10, "-60"),
+                ("as_sent_listed_size", "screener", 20, "10:20", 10, "10:25", 0, 10, "-60"),
+                ("as_sent_listed_size", "matched_first", 20, "10:20", 20, "10:25", 0, 20, "-120"),
+            ]
+        ),
+        "   official: match",
+        "   totals: {'as_listed': {'screener': 20, 'matched_first': -120}, "
+        "'as_sent': {'screener': -60, 'matched_first': -60}}",
+    ]
+    assert lines == expected
+
+
 # --- Parity with the paper record's own scorer -------------------------------------------------
 
 LATE = H + timedelta(hours=1)  # an hour that never went live: it starts at 11:45
+SPADE = 952  # on the tax exemptions seed
 PARITY_PRICES = [
     # 1: a full fill sold at the target.
     bucket(1, T0, low=100, low_volume=300),
@@ -375,6 +454,10 @@ PARITY_PRICES = [
     bucket(3, T0 + 5 * 60 * M, low=940.5, low_volume=5),
     # 4: never fills.
     bucket(4, T0, low=101, low_volume=10_000),
+    # Spade, tax-exempt: 10 sold at the target and 10 forced out at 105, both untaxed.
+    bucket(SPADE, T0, low=100, low_volume=200),
+    bucket(SPADE, T0 + 5 * M, high=110, high_volume=100),
+    bucket(SPADE, T0 + DAY - 20 * M, low=105, low_volume=10),
     # 5, in the hour that never went live.
     bucket(5, LATE + 40 * M, low=100, low_volume=1_000),
     bucket(5, LATE + 45 * M, low=100, low_volume=50),
@@ -385,13 +468,16 @@ PARITY_IDEAS = [
     ((H, 2), (1_000, 1_100, 100)),
     ((H, 3), (1_000, 1_100, 10)),
     ((H, 4), (100, 110, 10)),
+    ((H, SPADE), (100, 110, 20)),
     ((LATE, 5), (100, 110, 10)),
 ]
 SOURCES = {"horizon_vwap": "last hour's VWAP", "last_trade": "last trade before", None: None}
 
 
 def test_the_listed_screener_reading_equals_the_paper_records_own_scorer():
-    ideas = [idea(item, b, s, q, hour=h) for (h, item), (b, s, q) in PARITY_IDEAS]
+    ideas = [
+        idea(item, b, s, q, hour=h, exempt=item == SPADE) for (h, item), (b, s, q) in PARITY_IDEAS
+    ]
     prices = [*PARITY_PRICES, bucket(999, FAR)]
     con = paper.connect_tables(
         pa.Table.from_pylist(ideas, IDEA_SCHEMA),
@@ -429,7 +515,15 @@ def test_the_listed_screener_reading_equals_the_paper_records_own_scorer():
             assert item["as_listed"]["t0"] == o["entry_start"].strftime("%H:%M")
     # Each case did what it was built for.
     sources = {k[1]: r["forced_price_source"] for k, r in official.items()}
-    assert sources == {1: None, 2: "horizon_vwap", 3: "last_trade", 4: None, 5: None}
+    assert sources == {
+        1: None,
+        2: "horizon_vwap",
+        3: "last_trade",
+        4: None,
+        SPADE: "horizon_vwap",
+        5: None,
+    }
+    assert official[(H, SPADE)]["realised_gp"] == 10 * 10 + 10 * 5  # no tax on either leg
     assert official[(H, 4)]["outcome"] == "no_fill" and not official[(LATE, 5)]["published"]
 
 
@@ -471,11 +565,39 @@ def test_the_other_paper_steps_still_read_their_cache(tmp_path):
     assert cli.main(["paper", "--cache", str(tmp_path), "score"]) == 4
 
 
-def test_the_backtest_waits_for_its_inputs(tmp_path, capsys):
+@pytest.mark.parametrize("missing", sb.FILES[:2])
+def test_the_backtest_waits_for_its_inputs(tmp_path, capsys, missing):
     path = tmp_path / "plans.json"
     path.write_text(json.dumps(plans(pick(1, 100, 110, 10))))
+    for name in sb.FILES[:2]:
+        if name != missing:
+            (tmp_path / name).touch()
     code = cli.main(["paper", "backtest", str(path), str(tmp_path), str(tmp_path / "out.json")])
-    assert code == 4 and "prices_day.parquet" in capsys.readouterr().out
+    log = json.loads(capsys.readouterr().out)
+    assert code == 4 and log["ready"] is False and log["missing"] == [missing]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,  # no file
+        "not json",
+        '{"x": 1}',
+        '{"sheets": []}',
+        '{"sheets": [{"sheet": "s", "hour": "2026-11-10T10:00:00Z", "sent_at": "x", "picks": []}]}',
+        '{"sheets": [{"sheet": "s", "hour": "h", "sent_at": "x", "picks": [{"item_id": 1}]}]}',
+    ],
+)
+@pytest.mark.parametrize("step", ["backtest", "backtest-pull"])
+def test_a_missing_or_malformed_plans_file_is_not_ready(tmp_path, capsys, text, step):
+    path = tmp_path / "plans.json"
+    if text is not None:
+        path.write_text(text)
+    out = [str(tmp_path / "out.json")] if step == "backtest" else []
+    assert cli.main(["paper", step, str(path), str(tmp_path), *out]) == 4
+    log = json.loads(capsys.readouterr().out)
+    assert log["ready"] is False and log["plans"] == str(path) and log["problem"]
+    assert not (tmp_path / "out.json").exists()
 
 
 def test_the_hourly_cli_does_not_import_the_backtest():
@@ -495,7 +617,8 @@ def test_backtest_pull_reads_a_local_lake_and_the_backtest_matches_its_record(
     assert paper.score_paper(ctx, end - timedelta(hours=1), end)["hours_scored"] == 1
     monkeypatch.setenv("GE_LAKE_ROOT", ctx.lake.root)
     monkeypatch.delenv("GE_EXIT_HARD", raising=False)
-    path, folder, out = tmp_path / "plans.json", tmp_path / "sheet", tmp_path / "result.json"
+    path, folder = tmp_path / "plans.json", tmp_path / "sheet"
+    out = tmp_path / "new" / "result.json"  # its folder is made
     path.write_text(json.dumps(plans(pick(1, 100, 110, 10))))
     assert cli.main(["paper", "backtest-pull", str(path), str(folder)]) == 0
     assert sorted(p.name for p in folder.iterdir()) == sorted(sb.FILES)

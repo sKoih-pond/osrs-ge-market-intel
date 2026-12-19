@@ -241,7 +241,11 @@ def run_sheet_backtest(step: str, paths: list[Path]) -> int:
     pull` does; `backtest` reads only local files."""
     from ge_intel import sheet_backtest
 
-    plans = sheet_backtest.load_plans(paths[0])
+    try:
+        plans = sheet_backtest.load_plans(paths[0])
+    except (OSError, ValueError) as exc:  # missing, not JSON, or not a plans file
+        tasks.log("paper", step=step, ready=False, plans=str(paths[0]), problem=str(exc))
+        return 4
     folder = paths[1]
     if step == "backtest-pull":  # the lake `paper pull` reads, the same way
         root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
@@ -263,6 +267,7 @@ def run_sheet_backtest(step: str, paths: list[Path]) -> int:
         tasks.log("paper", step=step, ready=False, missing=missing, hint="run backtest-pull")
         return 4
     result = sheet_backtest.run(sheet_backtest.connect(folder), plans)
+    paths[2].parent.mkdir(parents=True, exist_ok=True)
     paths[2].write_text(json.dumps(result, indent=1, default=str))
     print("\n".join(sheet_backtest.report(result)))
     return 0
