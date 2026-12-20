@@ -47,6 +47,25 @@ The anomaly feed (AT6, `src/ge_intel/anomaly_feed.py`): `anomaly-v1` alerts from
 - `days`: the same figures per UTC day.
 - `last_successful_run`: the newest `hourly` run that finished successfully.
 
+## Not published: `gold/shadow_scores`
+
+A lake table, not part of the v1 contract: nothing in it reaches a published file. `casual-v2`'s shadow week (ADR-0010, `docs/registrations/casual-v2-shadow.md`) appends one row per published idea each hour, scored by the frozen model. Partitioned by `snapshot_date`, one commit an hour, never deleted or compacted, and an hour already logged is never rewritten. Columns:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `snapshot_at` | timestamp (UTC) | the idea hour, as in `gold/market_snapshot` |
+| `snapshot_date` | date | partition |
+| `item_id` | int32 | |
+| `idea_rank` | int64 | `casual-v1`'s rank (1 to 100) |
+| `p_model` | float64 | `casual-v2`'s chance of profit |
+| `p_baseline` | float64 | `prediction-baseline-v1`, calibrated by the artefact's map (week of 14 December 2026) |
+| `loss_size` | float64 | `L`, the item's (else its group's, else the pooled) mean loss in the grade's window |
+| `score` | float64 | `p_model * promised_gp - (1 - p_model) * loss_size` |
+| `candidate_rank` | int32 | 1 to 10 for `casual-v2`'s top 10 of the hour, else null |
+| `model_version` | string | `casual-v2/2026-12-19` |
+| `artefact_sha256` | string | SHA-256 of `src/ge_intel/models/casual-v2.json` |
+| `logged_at` | timestamp (UTC) | when the hourly run's task started for the hour, before it read its inputs |
+
 ## Field definitions
 
 The page's "Definitions" section explains each number in plain words; `dbt/models/marts/market_snapshot.yml` and the schemas define them precisely.

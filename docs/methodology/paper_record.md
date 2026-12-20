@@ -48,6 +48,17 @@ The methodology page's "How accurate the ideas are" table (`paper.json` `accurac
 
 These are figures of the simulation (`paper-v1`, at most 10% of the trades at the idea's price), with the biases below. Each idea's own chance of profit (ADR-0009's Prediction dimension) is on its card from snapshot contract 1.2.0: `docs/methodology/prediction.md`.
 
+## casual-v2 shadow week
+
+`casual-v1` ranks each hour's ideas by what they promise. `casual-v2` is a candidate that ranks the same 100 published ideas by a cautious expected GP: a small model's chance that the idea makes money, times the promise, less the item's usual loss times the chance it does not. Under ADR-0010 a candidate must first pass a gate registered before the test: on six unseen days (12 to 17 December 2026) its top 10 made more than `casual-v1`'s by +31.9M GP a day (90% interval +24.1M to +39.2M), and its chances scored a Brier of 0.2189 against the simple baseline's 0.2237. It passed (`docs/evidence/prediction_gate.md`).
+
+A pass earns a shadow week, not a place on the page. From the first whole UTC day after the change is live, every published hour is scored by the frozen model and logged (`gold/shadow_scores`), and nothing is shown. The week is judged by checks fixed beforehand (`docs/registrations/casual-v2-shadow.md`):
+- **Operations:** at least 95% of hours logged, and no publish delayed.
+- **Parity:** the live scores agree with an offline recomputation to 1e-6.
+- **The gate again:** the same two conditions as the gate, on the seven shadow days.
+
+The result is published here whichever way it goes. If it fails, `casual-v1` stays. If it passes, a later change may propose showing `casual-v2`, with a one-step way back to `casual-v1`.
+
 ## The manual-trade sheet (`picks-v2`)
 
 Kickoff decision 12's manual-trade log needs ideas to try in game. `ge-intel paper picks` lists them from one hour of ideas, each item graded at that hour as the page grades it, so the same data always gives the same sheet:
