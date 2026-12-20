@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from ge_intel import ingest, maintain, ops, paper, publish, wiki
+from ge_intel import ingest, maintain, ops, paper, publish, shadow, wiki
 from ge_intel.build import UpstreamIncomplete, build_snapshot, refuse_old_rebuild
 from ge_intel.ingest import Context
 from ge_intel.timegrid import DAY, HOUR, floor, iso
@@ -85,9 +85,19 @@ REGISTRY: dict[str, Task] = {
             maintain.DAILY_TABLES,
         ),
         Task("maintain", maintain.maintain, ("publish", "check_duplicates"), "weekly", ()),
-        # Last: a fault here never holds up the hour going live (AT4) or the maintenance. The
-        # page reads the grade from the record earlier runs wrote (ADR-0022).
+        # Last of the tasks that can fail the run: a fault here never holds up the hour going
+        # live (AT4) or the maintenance. The page reads the grade from the record earlier runs
+        # wrote (ADR-0022).
         Task("score_paper", paper.score_paper, ("ingest_5m", "publish"), "hourly", (paper.RECORD,)),
+        # casual-v2's shadow week (ADR-0010): after score_paper, whose newest scored hour is part
+        # of the record at the hour. Fail soft: it never fails the run or touches the page.
+        Task(
+            "shadow_casual_v2",
+            shadow.shadow_casual_v2,
+            ("publish", "score_paper"),
+            "hourly",
+            (shadow.TABLE,),
+        ),
     )
 }
 
