@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -330,9 +331,11 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
     validate("snapshot", snapshot)
     validate("status", status)
     # Optional and time-limited: any fault publishes the feed as unavailable (never raises).
+    feed_started = time.monotonic()
     anomalies = anomaly_feed.feed(
         ctx, end, generated_at, manifest, table, ATTRIBUTION, LICENCE, validate
     )
+    feed_seconds = round(time.monotonic() - feed_started, 1)
     dist = build_dist(
         snapshot,
         status,
@@ -349,5 +352,6 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
         "deployed": deployed,
         "ideas_published": snapshot["counts"]["ideas_published"],
         "anomaly_feed": anomalies.get("unavailable_reason", "published"),
+        "anomaly_feed_seconds": feed_seconds,
         "dist": str(dist),
     }

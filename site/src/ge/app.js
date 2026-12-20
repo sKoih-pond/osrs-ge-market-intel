@@ -441,13 +441,19 @@ async function anomaliesPage() {
     `Hours from ${utc(feed.window.start)} to ${utc(feed.window.end)}. Published ${utc(feed.generated_at)}.`;
   const ongoing = feed.episodes.filter((e) => e.ongoing);
   const ended = feed.episodes.filter((e) => !e.ongoing);
-  const listed = c.episodes_listed < c.episodes ? ` The ${gp.format(c.episodes_listed)} strongest are listed.` : "";
+  const cut = c.episodes_listed < c.episodes;
+  const listed = cut ? ` Only ${gp.format(c.episodes_listed)} are listed: moving now first, then the newest.` : "";
   document.getElementById("now-note").textContent =
-    `${gp.format(c.episodes_ongoing)} moving in the newest hour, ${gp.format(c.episodes)} in the last 24 hours (${hours(c.alert_hours)} of alerts).${listed} Strongest first.`;
+    `${gp.format(c.episodes_ongoing)} moving in the newest hour, strongest first. ${gp.format(c.episodes)} in the last 24 hours (${hours(c.alert_hours)} of alerts).${listed}`;
   now.replaceChildren(...ongoing.map(moveCard));
   if (!ongoing.length) now.replaceChildren(el("li", { text: "No item is moving unusually in the newest hour. Check back after the next update." }));
   earlier.replaceChildren(...ended.map(moveCard));
-  if (!ended.length) earlier.replaceChildren(el("li", { text: "None listed." }));
+  if (!ended.length) {
+    const why = cut ? `None listed: the list stops at ${gp.format(c.episodes_listed)} moves, and the moves still going fill it.` : "None in the last 24 hours.";
+    earlier.replaceChildren(el("li", { text: why }));
+  } else if (cut) {
+    earlier.append(el("li", { text: `${gp.format(c.episodes - c.episodes_listed)} older moves are not listed.` }));
+  }
   fact(held, "Held back in all", hours(c.held_back_hours));
   for (const code of feed.detector.reasons) {
     fact(held, REASON_LABEL[code] || code, hours(c.held_back_by_reason[code]), `r-${code}`);

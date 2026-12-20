@@ -13,7 +13,8 @@ manifest `publish` reads. Nothing is written and no state is carried between run
 gives the same feed. The cost is counted in `docs/research/probes/anomaly_r2_cost.py`.
 
 **Time.** Against R2 the reads and the scan run in a spawned child process, stopped at a time
-limit (`run_limited`), so a slow store or a slow scan costs the feed its hour, never the run.
+limit (`run_limited`) that never passes the run's budget, so a slow store or a slow scan costs
+the feed its hour, never the hour's deploy.
 The child also holds the prices, so their memory is freed when it exits.
 
 **Gate.** An alert enters the feed only when the mart graded both of its checked hours A or B.
@@ -51,11 +52,11 @@ READ_WINDOW = timedelta(hours=anomaly.HISTORY_HOURS + FEED_HOURS + 1)
 MAX_EPISODES = 100  # the strongest are listed; the counts cover every episode
 GRADED = ("A", "B")
 SWITCH = "GE_ANOMALY_FEED"  # "off" publishes the feed as unavailable: the kill switch
-# The reads and the scan, stopped after this long: measured at 8 to 15 s for the scan and 1 to
-# 2 s for the reads on production's file layout. Never more than 2 minutes past the run's budget
-# (tasks.RUN_BUDGET), which leaves the deploy its time before the step's 12-minute timeout.
+# The reads and the scan, stopped after this long: measured at about 10 to 12 s in all on a
+# laptop over production's file layout. Never past the run's budget (tasks.RUN_BUDGET): the
+# feed runs before the deploy, and the deploy needs the minutes the budget leaves before the
+# step's 12-minute timeout, or the hour itself is lost.
 LIMIT = timedelta(seconds=90)
-PAST_BUDGET = timedelta(minutes=2)
 MIN_SECONDS = 15  # less time than this left: the feed skips its hour
 PRICE_COLUMNS = [
     "bucket_start",
@@ -361,7 +362,7 @@ def time_limit(ctx) -> float:
     now = datetime.now(UTC)
     until = now + LIMIT
     if ctx.deadline is not None:
-        until = min(until, ctx.deadline + PAST_BUDGET)
+        until = min(until, ctx.deadline)
     return max(0.0, (until - now).total_seconds())
 
 

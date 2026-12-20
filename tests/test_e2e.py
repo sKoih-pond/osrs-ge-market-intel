@@ -172,7 +172,7 @@ def test_the_anomaly_feed_ships_with_the_site(run):
     assert (run["dist"] / "ge" / "anomalies" / "index.html").exists()
     rows = run["ctx"].lake.read(TASK_RUNS).to_pylist()
     detail = json.loads(next(r["detail"] for r in rows if r["task"] == "publish"))
-    assert detail["anomaly_feed"] == "published"
+    assert detail["anomaly_feed"] == "published" and detail["anomaly_feed_seconds"] >= 0
 
 
 def test_a_failing_anomaly_feed_never_stops_the_hour(run, monkeypatch, tmp_path):

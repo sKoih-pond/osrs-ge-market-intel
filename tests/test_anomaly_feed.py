@@ -341,8 +341,15 @@ def test_a_timeout_publishes_the_feed_as_unavailable(monkeypatch):
 
 
 def test_the_feed_skips_its_hour_when_the_run_has_no_time_left():
-    ctx = FakeCtx(deadline=datetime.now(UTC) - anomaly_feed.PAST_BUDGET)
-    assert run_feed(ctx)["unavailable_reason"] == "out_of_time"
+    soon = datetime.now(UTC) + timedelta(seconds=anomaly_feed.MIN_SECONDS - 5)
+    assert run_feed(FakeCtx(deadline=soon))["unavailable_reason"] == "out_of_time"
+
+
+def test_the_feed_never_runs_past_the_run_s_budget():
+    """The deploy comes after the feed, so the feed's limit ends at the budget, not after it."""
+    deadline = datetime.now(UTC) + timedelta(seconds=40)
+    assert 30 < anomaly_feed.time_limit(FakeCtx(deadline=deadline)) <= 40
+    assert anomaly_feed.time_limit(FakeCtx()) == anomaly_feed.LIMIT.total_seconds()
 
 
 def test_the_kill_switch(monkeypatch):

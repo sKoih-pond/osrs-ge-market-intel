@@ -109,32 +109,53 @@ In all, 3,783 episodes. Of the 15,509 alert item-hours, 10,456 were up and 5,053
 
 ### 20 alerts for review
 
-The first hour of every episode, in time order, taking 20 evenly spaced (index round(i x (n - 1) / 19) for i = 0 to 19). Names from the snapshot. Volumes are instant-buy / instant-sell in the hour; side z is each side on its own history ("(flat)": its own history is flat, so it is measured on the mid's MAD); buckets are of 12 in the hour; minutes are from each side's last trade to the hour's end.
+**Superseded on 20 December.** The first list here (1 to 11 December, before the grade join) had 13 of its 20 alerts at grade `unknown`, which the published feed can never show, so it is replaced by the list below. What it showed still holds: thin items with a handful of trades a side pass every rule, and one of them was grade B, so the grade join does not remove every thin market.
 
-| Item | Hour (UTC) | Move | Mid z | Hours | Volume | Grade | Side z (buy, sell) | Buckets | Minutes |
-|---|---|---|---:|---:|---:|---|---|---|---|
-| Maple longbow (u) (62) | 1 Dec 00:00 | up 35.0% | +9.3 | 43 | 93,269 / 40,538 | unknown | +11.9, +9.0 | 10, 10 | 0, 5 |
-| Zamorak d'hide boots (19936) | 1 Dec 12:00 | up 15.0% | +5.1 | 14 | 2 / 6 | unknown | +5.1, +4.0 | 2, 4 | 25, 10 |
-| Lime (2120) | 2 Dec 03:00 | up 27.9% | +28.8 | 2 | 12 / 202 | unknown | +48.2, +9.4 (flat) | 2, 5 | 20, 10 |
-| Uncut emerald (1621) | 2 Dec 19:00 | up 8.6% | +3.3 | 2 | 36,352 / 33,895 | unknown | +2.7, +3.5 | 8, 12 | 0, 0 |
-| Rune cannonball (31914) | 3 Dec 09:00 | up 3.2% | +5.0 | 2 | 2,106 / 14,012 | unknown | +1.8, +15.1 | 4, 12 | 25, 0 |
-| Willow branch (5933) | 4 Dec 01:00 | up 24.4% | +4.1 | 5 | 144 / 8 | unknown | +3.2, +4.8 (flat) | 8, 2 | 0, 0 |
-| Magic sapling (5374) | 4 Dec 16:00 | down 4.4% | -3.9 | 4 | 889 / 45 | unknown | -4.7, -2.3 | 12, 4 | 0, 25 |
-| Iron bar (2351) | 5 Dec 07:00 | down 12.6% | -4.7 | 2 | 41,943 / 47,736 | unknown | -4.5, -4.8 | 12, 12 | 0, 0 |
-| Gardening trowel (5325) | 5 Dec 19:00 | up 79.2% | +159.7 | 2 | 9 / 2 | unknown | +240.5 (flat), +78.8 (flat) | 6, 2 | 0, 10 |
-| Opal bolt tips (45) | 6 Dec 07:00 | up 159.1% | +4.0 | 2 | 17,995 / 1,468 | B | +2.6, +3.2 | 5, 9 | 5, 0 |
-| Gardening trowel (5325) | 6 Dec 19:00 | up 38.9% | +28.5 | 3 | 17 / 25 | B | +504.3, +24.2 | 10, 4 | 0, 15 |
-| Dagon'hai robe bottom (24294) | 7 Dec 08:00 | down 10.0% | -3.8 | 6 | 4 / 3 | unknown | -2.8, -4.2 | 3, 2 | 25, 15 |
-| Shears (1735) | 7 Dec 23:00 | up 288.0% | +6.3 | 2 | 23 / 52 | unknown | +14.7, +2.1 | 9, 8 | 0, 0 |
-| Fishing rod (307) | 8 Dec 14:00 | up 174.2% | +20.6 | 17 | 27 / 5 | unknown | +87.1, +12.6 | 9, 5 | 0, 0 |
-| Mystic set (blue) (23113) | 9 Dec 04:00 | up 7.2% | +6.9 | 3 | 44 / 9 | B | +6.9, +3.6 | 6, 4 | 0, 0 |
-| Sunlight antler bolts (28872) | 9 Dec 17:00 | up 17.4% | +4.1 | 2 | 4,019 / 7,463 | B | +2.9, +4.7 | 7, 8 | 0, 0 |
-| Cotton seed (31545) | 10 Dec 06:00 | up 12.8% | +4.4 | 4 | 50 / 232 | unknown | +4.5, +17.3 | 2, 6 | 20, 0 |
-| Initiate sallet (5574) | 10 Dec 21:00 | up 47.7% | +4.0 | 2 | 2 / 19 | B | +5.2, +15.2 | 2, 9 | 5, 0 |
-| Lava rune (4699) | 11 Dec 12:00 | up 14.6% | +10.6 | 6 | 142,193 / 117,479 | B | +16.1, +7.2 | 12, 11 | 0, 0 |
-| Elemental amulet (34428) | 11 Dec 23:00 | up 8.8% | +4.3 | 2 | 9 / 9 | unknown | +3.6, +4.2 | 5, 6 | 0, 5 |
+The list below is what the published feed would have shown: alerts after the grade join (both checked hours graded A or B), grouped into episodes as `anomalies.json` groups them. Run on 20 December with `docs/research/probes/anomaly_review.py list`, read only, over the hours from 12 December 00:00 to 19 December 08:00 UTC, on the local sealed copy of `silver/prices_5m` (it stays out of git).
 
-What the list already shows, before anyone reviews it: several of the 20 are thin items with a handful of trades a side (Zamorak d'hide boots: volume 2 and 6; Dagon'hai robe bottom: 4 and 3; Gardening trowel on 5 December: 9 and 2). They pass every rule above. Most of these are grade `unknown` and would likely be grade C in the mart (fewer than 16 two-sided hours in 24), so the Data grade join is likely to be the largest single filter once wired; but one thin item (Initiate sallet, volume 2 and 19) is grade B, so the grade alone will not remove every thin market. Three of the 20 rest on a side whose own history is flat, measured on the mid's MAD instead (Lime, Willow branch, Gardening trowel on 5 December). Episodes that start after a held-back hour carry their full run length (Zamorak d'hide boots: 14 hours).
+**What this run stands in for, and how it differs from the live feed:**
+
+- **Grades.** The local copy of the mart holds only the rows of items that were trade ideas, so an item has a grade here only in hours it was an idea. The live feed reads every item's grade, so it will show more alerts than this run, and the alert-hour counts below will shift. The list can be re-run on the mart's full grades with the probe's `pull` step (one read-only pull, about 400 Class B).
+- **Outages** come from the price grid itself (hours with fewer than 12 buckets for the whole market), not from the manifest.
+- Everything else is the code the feed runs: `anomaly.scan`, `anomaly_feed.gate` and `anomaly_feed.group_episodes`.
+
+**Totals.** 10,986 alert item-hours before the grade join; 3,315 shown (A 1,586, B 1,729; up 2,009, down 1,306); 7,671 left out with no grade A or B. 13,383 item-hours held back. They make 1,198 episodes, 99 to 196 starting a day. Episodes by alert hours: 1 hour 538, 2 hours 265, 3 hours 125, 4 hours 75, 5 hours 60, 6 or more 135. Absolute move against the median: 5th percentile 3.9%, quartiles 7.0%, 11.5% and 18.7%, 95th percentile 43.8%.
+
+**The list.** The episodes in order of their first alert hour, taking 20 evenly spaced (index round(i x (n - 1) / 19) for i = 0 to 19), each shown at its first alert hour. "Moved hours" is how long the move had lasted by then (its persistence); "Alert hours" is how many hours the episode alerted. Volumes are instant-buy / instant-sell in the hour; side z is each side on its own history ("(flat)": its own history is flat, so it is measured on the mid's MAD); buckets are of 12 in the hour; minutes are from each side's last trade to the hour's end.
+
+| Item | First alert hour (UTC) | Move | Mid z | Moved hours | Alert hours | Volume | Grade | Side z (buy, sell) | Buckets | Minutes |
+|---|---|---|---:|---:|---:|---:|---|---|---|---|
+| Yew longbow (u) (66) | 12 Dec 00:00 | up 20.8% | +3.9 | 18 | 1 | 70,107 / 28,083 | B | +5.4, +3.6 | 11, 10 | 0, 0 |
+| Toktz-ket-xil (6524) | 12 Dec 06:00 | down 5.0% | -4.0 | 8 | 10 | 17 / 14 | B | -2.5, -3.9 | 10, 8 | 0, 0 |
+| Limpwurt root (225) | 12 Dec 17:00 | up 4.0% | +3.4 | 38 | 1 | 62,942 / 25,852 | A | +2.7, +3.9 | 12, 12 | 0, 0 |
+| Dragon arrowtips (11237) | 13 Dec 00:00 | down 3.5% | -3.3 | 7 | 1 | 23,192 / 81,609 | B | -2.6, -3.9 | 6, 12 | 0, 0 |
+| Seers ring (6731) | 13 Dec 08:00 | up 7.7% | +4.0 | 3 | 2 | 11 / 12 | B | +3.8, +3.4 | 8, 9 | 5, 5 |
+| Arcane prayer scroll (21079) | 13 Dec 16:00 | down 16.6% | -4.0 | 25 | 2 | 8 / 10 | A | -3.6, -4.6 | 4, 7 | 15, 10 |
+| Burnt page (20718) | 13 Dec 23:00 | up 19.6% | +3.6 | 56 | 1 | 4,602 / 4,657 | A | +3.6, +3.5 | 11, 12 | 0, 0 |
+| Butterfly jar (10012) | 14 Dec 09:00 | up 40.0% | +6.1 | 35 | 1 | 2,369 / 1,644 | B | +12.3, +3.1 | 8, 3 | 5, 5 |
+| Seed dibber (5343) | 14 Dec 19:00 | down 8.5% | -6.1 | 4 | 1 | 122 / 32 | B | -6.5, -9.9 (flat) | 12, 8 | 0, 10 |
+| Wine of Zamorak (245) | 15 Dec 04:00 | up 6.8% | +5.1 | 28 | 3 | 22,012 / 19,327 | A | +4.4, +4.4 | 12, 12 | 0, 0 |
+| Sapphire dragon bolts (e) (21940) | 15 Dec 16:00 | down 5.3% | -3.7 | 2 | 3 | 3,630 / 686 | A | -2.5, -4.1 | 9, 3 | 10, 10 |
+| Serpentine helm (uncharged) (12929) | 16 Dec 02:00 | up 3.4% | +4.5 | 2 | 3 | 42 / 30 | A | +4.4, +4.5 | 12, 9 | 0, 5 |
+| Yew logs (1515) | 16 Dec 16:00 | up 4.2% | +3.3 | 2 | 1 | 103,909 / 118,069 | A | +3.1, +2.5 | 12, 12 | 0, 0 |
+| Dragon cannonball (31916) | 17 Dec 01:00 | up 6.3% | +3.6 | 3 | 1 | 2,800 / 3,744 | B | +2.8, +3.8 | 2, 12 | 5, 0 |
+| Black dragon leather (2509) | 17 Dec 13:00 | up 4.1% | +3.8 | 3 | 1 | 34 / 6,062 | A | +4.5, +2.7 | 4, 5 | 15, 5 |
+| Diamond ascension bolts (e) (34696) | 17 Dec 22:00 | down 6.4% | -3.4 | 2 | 2 | 255,588 / 89,649 | B | -3.5, -3.2 | 12, 7 | 0, 0 |
+| Amulet of power (1731) | 18 Dec 13:00 | down 4.1% | -4.9 | 2 | 1 | 3,100 / 354 | A | -2.8, -58.0 | 12, 12 | 0, 0 |
+| Tormented synapse (29580) | 18 Dec 21:00 | down 6.4% | -6.5 | 5 | 5 | 42 / 47 | B | -6.2, -6.5 | 12, 12 | 0, 0 |
+| Raw anglerfish (13439) | 19 Dec 03:00 | down 8.9% | -3.8 | 6 | 5 | 33,895 / 62,811 | B | -3.6, -4.1 | 7, 12 | 0, 0 |
+| Boots of Brimstone (22951) | 19 Dec 07:00 | down 5.7% | -4.3 | 2 | 1 | 13 / 12 | B | -2.7, -5.8 | 7, 10 | 0, 0 |
+
+What the list shows before anyone reviews it:
+
+- **Moves that began during a hold-back.** Several episodes start with a long persistence (Burnt page: 56 hours; Limpwurt root: 38) and alert for one hour. Their earlier hours were held back or had no grade, so the feed shows the move late and briefly. The card's "Moving for" gives the full length, so the reader is not misled about when it began.
+- **Thin items still pass.** Seers ring (11 and 12 a side), Arcane prayer scroll (8 and 10) and Boots of Brimstone (13 and 12) are grade A or B. The reviewer should judge whether a move on a dozen trades a side is worth showing.
+- **A flat side measured on the mid's MAD** (Seed dibber) and a side z far beyond the mid's (Amulet of power, sell side -58.0) are the cases the evidence column exists for.
+
+**Known limits for the reviewer.** Two come from the page's order, not the detector, and the detector is left as it is:
+
+- **Coarse price ticks rank first.** The page sorts by the size of the robust z. On a very cheap item one coin is a large share of the price, and a history with almost no spread gives a tiny MAD, so a one-coin change scores a huge z. In the preview built from this period, the top card was Bronze bolts, a 3 GP item down one coin (28.4%) with both sides flat, at z -77. It is a real change in the price, but not the strongest move in the market.
+- **The list stops at 100 episodes.** Moves still going are listed first. In the preview (every item given grade B, so more than live) 132 were going in the newest hour, so "Earlier in the last 24 hours" listed none of the other 431. The page now says when the list is cut and how many moves it leaves out. The real count is the first thing to look at once the feed runs on full grades.
 
 ## Review round 2
 
@@ -157,7 +178,7 @@ Plan step 8's remaining work: the Data grade join, one entry per episode, a cont
 - **Outages** come from the bucket manifest `publish` already reads, as ingest recorded them; the 12-recorded-buckets part of the `outage` rule still catches a bucket not fetched yet.
 - **The grade join.** The mart row with `price_window_start` T grades hour T (its `snapshot_at` is T + 1h). Today's partition comes from the table `publish` already reads; the hours before midnight UTC are read from the mart. An alert enters the feed only when both its checked hours are graded A or B. The scan's `grade_c` rule holds back a C. An hour with no grade is not "A or B", so it is left out of the feed and counted as `grade_unknown_hours`, not added as an eighth reason: the reason list stays fixed.
 - **Episodes.** A run of feed alerts for one item, the same way, in consecutive hours. Only alert rows are read, so a held-back or gated hour can only end an episode, never extend it, supply a figure or mark it ongoing. An episode carries its first and latest alert hours, how many alert hours, whether it is ongoing (its latest alert is the newest hour), and its latest alert's figures. `moving_since` is the latest alert's hour less its run length (`persistence_hours`), so an episode that began before the window says so. At most 100 are listed (ongoing first, then the newest, then the largest robust z); the counts cover all.
-- **Fail soft.** `publish` calls `feed` before it deploys, and `feed` never raises. Against R2 the reads and the scan run in a spawned child process stopped after 90 seconds, or 2 minutes past the run's budget if sooner, and skipped when under 15 seconds are left. Any fault, a timeout, a document the schema rejects, or the kill switch (`GE_ANOMALY_FEED=off`) publishes the feed as unavailable with its reason, and the hour goes live as before. The run log's `publish` row records `anomaly_feed`.
+- **Fail soft.** `publish` calls `feed` before it deploys, and `feed` never raises. Against R2 the reads and the scan run in a spawned child process stopped after 90 seconds, or at the run's budget if sooner (the deploy still follows it), and skipped when under 15 seconds are left. Any fault, a timeout, a document the schema rejects, or the kill switch (`GE_ANOMALY_FEED=off`) publishes the feed as unavailable with its reason, and the hour goes live as before. The run log's `publish` row records `anomaly_feed` and `anomaly_feed_seconds`.
 - **Licence.** The document carries the attribution and the CC BY-NC-SA 3.0 notice (ADR-0013), and the schema requires both.
 
 ### Reads, time and memory
@@ -215,6 +236,6 @@ Checked on 20 December against the Design Foundations pre-ship checklist, in Chr
 
 ## Not done yet
 
-- **The 20-alert human review** that AT6 asks for (see "20 alerts for review").
+- **The 20-alert human review** that AT6 asks for (see "20 alerts for review"). The list there comes from grades of trade-idea rows only; it can be regenerated on the mart's full grades before the review.
 - **Spikes carried by two or more buckets.** The spike rule leaves out one bucket a side, as the spec sets it. A move carried by two heavy buckets an hour still alerts (review round 2). A volume-weighted median price per side would catch it, at the cost of changing what the move measures.
 - **The first hours after a regime change** are silent: with no history in the new regime there is nothing to move against, so they are neither alerts nor held back, and for 72 hours after that a move is held back as `no_history`.
