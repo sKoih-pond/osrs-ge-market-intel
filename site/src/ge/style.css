@@ -95,6 +95,9 @@ nav a { display: inline-block; padding: 0.625rem 0; }
 .grade-B { border-style: dashed; } /* shape, not colour, separates the grades */
 .grade-C { border-style: dotted; }
 .grade-none { border-style: dotted; border-width: 1px; font-weight: 600; }
+/* Its own box, as nav a: a target about 44 px tall whose focus ring stays off the text beside it. */
+.chance > a { display: inline-block; padding-block: 0.6875rem; margin-inline-end: 0.25rem; }
+.chance strong { color: var(--text); }
 
 .facts { display: grid; grid-template-columns: fit-content(50%) 1fr; gap: 0.25rem 0.75rem; margin: 0; }
 .facts dt { color: var(--text-muted); }

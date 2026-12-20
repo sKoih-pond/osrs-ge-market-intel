@@ -46,7 +46,7 @@ The methodology page's "How accurate the ideas are" table (`paper.json` `accurac
 - `promise_mae_gp`: the mean of `|realised_gp - promised_gp|` over all ideas, rounded to whole GP (the mean absolute error of the promise).
 - `median_kept_percent`: the median of `100 x realised_gp / promised_gp` over ideas with `promised_gp > 0`, an idea that bought nothing keeping 0; the mean of the two middle values when the count is even. It differs from `share_kept_percent`, which divides the summed realised GP by the summed promise, so a few large ideas can move that one but not this.
 
-These are figures of the simulation (`paper-v1`, at most 10% of the trades at the idea's price), with the biases below. A forecast of each idea's chance of profit (ADR-0009's Prediction dimension) is measured separately and is not published yet.
+These are figures of the simulation (`paper-v1`, at most 10% of the trades at the idea's price), with the biases below. Each idea's own chance of profit (ADR-0009's Prediction dimension) is on its card from snapshot contract 1.2.0: `docs/methodology/prediction.md`.
 
 ## The manual-trade sheet (`picks-v2`)
 
