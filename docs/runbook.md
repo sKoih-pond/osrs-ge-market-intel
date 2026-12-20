@@ -12,7 +12,7 @@ How the hourly pipeline runs, what can go wrong, and what to do. Decisions behin
 | `history` | By hand | The M2 history job on a throwaway runner (ADR-0020): restores the raw Wiki responses from R2, builds `history/`, runs one step, saves new responses; also the read-only PySpark rebuild with parity, and the engine benchmark; see "History (M2)" |
 | `deploy-clock` | By hand | Deploys `ge-clock` (ADR-0017), the Cloudflare Worker whose Cron Triggers dispatch `hourly` (`:06`, `:26`) and `watchdog` (`:13`, `:43`) |
 
-Repository settings the workflows read: secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ANALYTICS_TOKEN`; variables `CLOUDFLARE_ACCOUNT_ID`, `GE_DEPLOY_ENABLED` (`true` to deploy to `kohstack.tech/ge/`), `GE_GUARD_ACK_RUN_ID` (see below).
+Repository settings the workflows read: secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ANALYTICS_TOKEN`; variables `CLOUDFLARE_ACCOUNT_ID`, `GE_DEPLOY_ENABLED` (`true` to deploy to `kohstack.tech/ge/`), `GE_GUARD_ACK_RUN_ID` (see below), `GE_ANOMALY_FEED` (`off` switches the anomaly feed off; see "Unusual price moves").
 
 ## Exit codes
 
@@ -143,6 +143,15 @@ Against the real lake, read the R2 key and secret from the Keychain into the com
 - **Backfill** (one writer per table: only before the task is live, or with `hourly` disabled): `ge-intel run score_paper --start <first idea hour + 25 h> --end <a closed hour>`. An interval longer than an hour has no 24-hour cap.
 - **Never rewrite scored rows.** A rule change is a new `scorer_version` in `src/ge_intel/paper.py`, written beside the old rows in a reviewed pull request.
 - **Locally, read only:** `ge-intel paper pull`, `score` and `picks` (`docs/evidence/paper_record.md`). A sent sheet is back-tested with `ge-intel paper backtest-pull` and `backtest` (`docs/methodology/sheet_backtest.md`).
+
+## Unusual price moves (AT6)
+
+`publish` builds `anomalies.json` before it deploys (`src/ge_intel/anomaly_feed.py`). It reads 193 hours of `silver/prices_5m` and the mart's Data grades for the hours before today's partition. Against R2 it runs in a spawned child process, stopped after 90 seconds, or 2 minutes past the run's budget if that comes first. Any fault, a timeout or a document the schema rejects publishes the feed as unavailable, logs an `anomaly_feed_unavailable` line with the reason, and the hour still goes live. The `publish` row in the run log records `anomaly_feed`: `published` or the reason.
+
+- **Switch it off** without a code change: set the repository variable `GE_ANOMALY_FEED` to `off`. The page then says the moves are switched off for now. Delete the variable (or set anything else) to switch it back on from the next run.
+- **Cost:** 58 to 452 Class B and 4 Class A (listings) a run: 36 to 352 for the prices and 22 to 100 for the grades, rising through the week until Monday's compaction. That is at most 3.4% of the free Class B tier a month and 0.3% of Class A, inside the per-run caps (`docs/research/probes/anomaly_r2_cost.py`; plan section 4). The cost guard counts them like any other read.
+- **Time and memory:** about 10 to 12 seconds in the child (spawning it, the reads and the scan) and 1.7 GB at its peak, measured on a laptop over production's file layout; the deploy waits for it.
+- **A move looks wrong on the page:** read its evidence lines, then check the hour's buckets in `status.json` and the item's Data grade on the screener. A data fault shown as a move breaks AT6: switch the feed off, add the case as an injected-fault test in `tests/test_anomaly_feed.py`, and fix the rule in a new detector version.
 
 ## Useful commands
 

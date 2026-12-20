@@ -2,7 +2,7 @@
 
 **AT6:** the anomaly feed never presents a data-quality problem as a market anomaly, and every alert lists its evidence: size of move, persistence, volume, and data grade. Checked by an automated test on injected bad data and a manual review of 20 live alerts. Plan step 8 (`docs/plans/v1.md`) sets the rule: moves of at least 3 robust z against the 7-day median that persist two hours on grade A or B data, with data faults held back with their reason.
 
-Run on 19 December 2026, read only, on the local development copy of `silver/prices_5m` (CC BY-NC-SA 3.0, ADR-0013; it stays out of git). Code: `src/ge_intel/anomaly.py` (`anomaly-v1`). Tests: `tests/test_anomaly.py`. Probe: `docs/research/probes/anomaly_scan.py`. The per-row output (`alerts.parquet`, `held_back.parquet`) stays on the laptop. This note holds totals and 20 alerts for review, with no prices.
+Run on 19 December 2026, read only, on the local development copy of `silver/prices_5m` (CC BY-NC-SA 3.0, ADR-0013; it stays out of git). Code: `src/ge_intel/anomaly.py` (`anomaly-v1`); the published feed (20 December): `src/ge_intel/anomaly_feed.py`. Tests: `tests/test_anomaly.py`, `tests/test_anomaly_feed.py`. Probe: `docs/research/probes/anomaly_scan.py`. The per-row output (`alerts.parquet`, `held_back.parquet`) stays on the laptop. This note holds totals and 20 alerts for review, with no prices.
 
 ## The rules
 
@@ -149,13 +149,72 @@ Three reviewers tried to get data faults through as alerts. Each finding was rep
 | Two buckets at twice the price, with ten times the normal volume, in each hour get through (alert at +66.7%) | Rejected. The spec's rule is the single most extreme bucket, and two separate buckets carrying most of an hour's volume at a new price is a plausible market move rather than a data fault. Each alert lists the buckets traded for the reviewer. Kept as a known limit below. |
 | The probe's hour-key check sampled without a seed, so its count changed from run to run (37 in the note, 42 in a report) | Fixed. The filter runs before a seeded sample (`reservoir(200 rows) repeatable (1)`): 198 rows on two runs. |
 
+## The feed (20 December)
+
+Plan step 8's remaining work: the Data grade join, one entry per episode, a contract, the page, and wiring into the hourly path. Code: `src/ge_intel/anomaly_feed.py`; the detector (`anomaly.py`) is unchanged. Contract: `contracts/v1/anomalies.schema.json` 1.0.0 (`docs/data_contract.md`). Page: `/ge/anomalies/`. Tests: `tests/test_anomaly_feed.py`, plus two in `tests/test_e2e.py`.
+
+- **Window.** Each hour the feed scans the 24 hours before the newest closed hour's end. It reads 193 hours of prices for them: the 24 hours, the hour before the first (its candidates need it), and 168 hours of history before that.
+- **Outages** come from the bucket manifest `publish` already reads, as ingest recorded them; the 12-recorded-buckets part of the `outage` rule still catches a bucket not fetched yet.
+- **The grade join.** The mart row with `price_window_start` T grades hour T (its `snapshot_at` is T + 1h). Today's partition comes from the table `publish` already reads; the hours before midnight UTC are read from the mart. An alert enters the feed only when both its checked hours are graded A or B. The scan's `grade_c` rule holds back a C. An hour with no grade is not "A or B", so it is left out of the feed and counted as `grade_unknown_hours`, not added as an eighth reason: the reason list stays fixed.
+- **Episodes.** A run of feed alerts for one item, the same way, in consecutive hours. Only alert rows are read, so a held-back or gated hour can only end an episode, never extend it, supply a figure or mark it ongoing. An episode carries its first and latest alert hours, how many alert hours, whether it is ongoing (its latest alert is the newest hour), and its latest alert's figures. `moving_since` is the latest alert's hour less its run length (`persistence_hours`), so an episode that began before the window says so. At most 100 are listed (ongoing first, then the newest, then the largest robust z); the counts cover all.
+- **Fail soft.** `publish` calls `feed` before it deploys, and `feed` never raises. Against R2 the reads and the scan run in a spawned child process stopped after 90 seconds, or 2 minutes past the run's budget if sooner, and skipped when under 15 seconds are left. Any fault, a timeout, a document the schema rejects, or the kill switch (`GE_ANOMALY_FEED=off`) publishes the feed as unavailable with its reason, and the hour goes live as before. The run log's `publish` row records `anomaly_feed`.
+- **Licence.** The document carries the attribution and the CC BY-NC-SA 3.0 notice (ADR-0013), and the schema requires both.
+
+### Reads, time and memory
+
+The build reads only 24 hours of prices, so the feed cannot be "none extra" (plan section 4, corrected). Counted on a local S3 server over production's file layout (`docs/research/probes/anomaly_r2_cost.py`; the server is #48's): one file per hourly commit, partitioned by day, compacted weekly on Monday.
+
+| Hour ending (UTC) | Price files in the table | Mart files | Prices: Class B | Grades: Class B | Whole feed in its child: Class A, Class B | Seconds |
+|---|---:|---:|---:|---:|---|---:|
+| 14 December 00:00 (Sunday's last hour) | 190 | 54 | 352 | 100 | 4, 452 | 9.7 |
+| 14 December 03:00 (after Monday's compaction) | 14 | 5 | 36 | 22 | 4, 58 | 9.5 |
+| 17 December 14:00 (Thursday) | 102 | 40 | 196 | 49 | 4, 245 | 11.6 |
+
+At most 336,288 Class B a month (3.4% of the free tier) and 2,976 Class A (0.3%), at one publishing run an hour; about 1.9% of Class B on average over a week. The child's peak memory was 1.7 GB, on a laptop. The mart copy holds idea rows only, so its files are smaller than production's but as many; reads are counted per file, so the counts hold.
+
+Rejected: carrying the 7-day history between runs. An Actions cache would put licensed price data where fork pull requests' workflows can read it. A state object in R2 would go stale when the gap-fill heals a bucket. Either way a re-run would no longer give the same feed.
+
+### Tests
+
+32 tests in `tests/test_anomaly_feed.py`, synthetic prices only, plus two end-to-end:
+
+- **The grade join:** a clean move on grade B data is one episode; no grade, or no grade for the hour before, keeps it out and counts it; a C for the hour after does not hold the hour back, and a C for the hour itself does (the key is the window's start); of two rows for an hour, the worse counts.
+- **Precision at the feed:** for each of the seven reasons, its fault injected into a clean move produces a valid document with no episode, the reason counted, and a test checks every reason has its case.
+- **Episodes:** a six-hour move is one episode with its latest figures; an outage in the newest hour of a three-hour move leaves the hour before as the episode, not ongoing; an outage mid-move splits it in two; a gap or a change of direction starts a new one; the order and the cap.
+- **Contract:** the document validates and carries the licence; each unavailable reason validates; the schema refuses grade C or `unknown`, a persistence of 1, a missing list or licence, and an unavailable document with episodes.
+- **Fail soft:** a fault, a timeout, no time left and the kill switch each publish the feed as unavailable; a document the schema rejects is never published; `run_limited` stops a slow child; the child-process path reads and scans a lake and returns the same answer as in-process; the read covers exactly 193 hours. End to end, a fault in the feed leaves the hour built, `snapshot.json` valid, and `anomalies.json` unavailable. `tests/test_anomaly.py`'s import test now checks that the scan reaches the hourly path only through `anomaly_feed.feed`.
+
+### Mutation check at the feed (by hand)
+
+Each rule in `anomaly.RULES` in turn replaced by `false`, `tests/test_anomaly_feed.py` run, the module restored with `git checkout`:
+
+| Rule off | Feed tests that failed |
+|---|---|
+| `outage` | 3: its fault, the newest-hour fault, the split |
+| `grade_c` | 2: its fault, the grade key |
+| `single_trade` | 1: its fault |
+| `stale_side` | 1: its fault |
+| `one_bucket_spike` | 1: its fault |
+| `one_sided` | 1: its fault |
+| `no_history` | 1: its fault |
+
+With `grade_c` off, the C still never reaches the feed: the feed's own gate takes the worse grade and leaves it out. The test fails on the missing reason count instead.
+
+### The page
+
+`/ge/anomalies/`, linked from the screener. "Moving now" and "Earlier in the last 24 hours" list one card per episode; "Held back as possible data faults" gives the counts by reason, each linked to its definition. Every figure's label links to its definition and every time is UTC (AT2), the stale banner comes from `status.json` (AT3), and the page says so when the feed is unavailable or missing, without touching the rest of the site.
+
+Checked on 20 December against the Design Foundations pre-ship checklist, in Chromium at 320 px, with a feed built locally from the sealed prices (stand-in grades, never committed):
+
+- **Width and text size:** at 100%, 150% and 200% text, nothing is wider than the page and no card's content passes its edge, with every evidence list open; at 200% each card's facts stack under their labels, as on the screener.
+- **Keyboard:** every link and each "Evidence" disclosure is reached with Tab and opened with Enter, with a 3 px focus ring.
+- **Not colour alone:** direction is a word ("Up", "Down") with a decorative arrow hidden from screen readers; the grade is a letter with a solid or dashed border.
+- **Targets:** the disclosure is 44 px tall; the inline definition links follow the screener's pattern.
+- **Contrast:** the page uses only the existing role tokens.
+- **Unavailable and missing:** both states were checked, an unavailable document and a 404.
+
 ## Not done yet
 
-- **Wiring into the build.** The module is offline: nothing in the hourly path imports it, and a test keeps it that way.
-- **The Data grade join.** The live mart grades every item-hour, but only idea rows were available locally, so the run could not test `grade_c` on real data and 8,798 of 15,509 alerts have no grade. The plan's "grade A or B data" is not yet met in practice.
-- **The feed page.** No page shows alerts or the held-back counts. It should probably show one entry per run rather than one per hour.
-- **A contract** for the alert and held-back records (`contracts/`).
-- **The 20-alert human review** that AT6 asks for. The list above is ready for it; nobody has reviewed it yet.
-- **Runtime in the hourly path.** One hour still needs the 7-day windows for every item. That cost has not been measured inside a build.
+- **The 20-alert human review** that AT6 asks for (see "20 alerts for review").
 - **Spikes carried by two or more buckets.** The spike rule leaves out one bucket a side, as the spec sets it. A move carried by two heavy buckets an hour still alerts (review round 2). A volume-weighted median price per side would catch it, at the cost of changing what the move measures.
 - **The first hours after a regime change** are silent: with no history in the new regime there is nothing to move against, so they are neither alerts nor held back, and for 72 hours after that a move is held back as `no_history`.

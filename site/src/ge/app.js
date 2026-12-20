@@ -347,7 +347,116 @@ async function methodologyPage() {
   }
 }
 
+// AT6: unusual price moves, one entry per episode (docs/evidence/anomaly_v1.md).
+const REASON_LABEL = {
+  outage: "Outage in the feed",
+  grade_c: "Data grade C",
+  single_trade: "One trade on a side",
+  stale_side: "A side stopped trading",
+  one_bucket_spike: "One 5-minute spike",
+  one_sided: "Only one side moved",
+  no_history: "Too little history",
+};
+const UNAVAILABLE = {
+  switched_off: "it is switched off for now",
+  out_of_time: "the hourly run was short of time",
+  timed_out: "it took too long this hour",
+  failed: "it could not be worked out this hour",
+};
+
+function hours(n) {
+  return `${gp.format(n)} hour${n === 1 ? "" : "s"}`;
+}
+
+function moveCard(e) {
+  const up = e.direction === "up";
+  const word = up ? "Up" : "Down";
+  const pct = `${Math.abs(e.move_percent).toFixed(1)}%`;
+  const facts = el("dl", { class: "facts" });
+  fact(facts, "Robust z", `${e.z > 0 ? "+" : ""}${e.z.toFixed(1)}`, "a-z");
+  fact(facts, "Moving for", `${hours(e.persistence_hours)}, since ${utc(e.moving_since)}`, "a-persistence");
+  // From the first alert hour's start to the latest one's end; the end's date only if it differs.
+  const from = new Date(e.first_alert_hour);
+  const to = new Date(Date.parse(e.last_alert_hour) + 3600e3);
+  const sameDay = from.toISOString().slice(0, 10) === to.toISOString().slice(0, 10);
+  const span = `${utc(from.toISOString())} to ${utc(to.toISOString(), !sameDay)} (${hours(e.alert_hours)})`;
+  fact(facts, "Alert hours", span, "a-alerts");
+  fact(facts, "Volume", el("span", {}, amount(e.high_volume, " bought, "), amount(e.low_volume, " sold")), "a-volume");
+  const evidence = el("ul", { class: "evidence" }, ...e.evidence.map((t) => el("li", { text: t })));
+  return el(
+    "li",
+    { class: "idea" },
+    el("h3", { text: e.name }),
+    el(
+      "p",
+      { class: "net" },
+      el("span", { "aria-hidden": "true" }, up ? "\u25B2 " : "\u25BC "),
+      `${word} ${pct} `,
+      el("a", { href: "#def-a-move", text: "on its 7-day median" }),
+    ),
+    el(
+      "p",
+      { class: "grade" },
+      el("a", { href: "#def-a-grade", class: `badge grade-${e.data_grade}`, "aria-label": `Data grade ${e.data_grade}` }, `Data ${e.data_grade}`),
+      ` ${GRADE_LABEL[e.data_grade][0].toUpperCase()}${GRADE_LABEL[e.data_grade].slice(1)}.`,
+    ),
+    facts,
+    el("details", {}, el("summary", { text: "Evidence" }), evidence),
+  );
+}
+
+async function anomaliesPage() {
+  const now = document.getElementById("now");
+  const earlier = document.getElementById("earlier");
+  const held = document.getElementById("held");
+  try {
+    const status = await load("status");
+    staleness(status);
+  } catch (err) {
+    fail(err);
+    return;
+  }
+  const off = (text) => {
+    const box = document.getElementById("unavailable");
+    box.textContent = text;
+    box.hidden = false;
+    document.getElementById("asof").textContent = "No moves to show this hour.";
+    now.replaceChildren(el("li", { text: "Nothing to show. Check back after the next hourly update." }));
+    earlier.replaceChildren(el("li", { text: "Nothing to show." }));
+    document.getElementById("held-note").textContent = "No counts this hour.";
+  };
+  let feed;
+  try {
+    feed = await load("anomalies");
+  } catch (err) {
+    off(`The moves could not be loaded (${err.message}). The trade ideas are not affected. Try again in a few minutes.`);
+    return;
+  }
+  if (!feed.available) {
+    off(`The moves are not published for the hour ending ${utc(feed.data_as_of)}: ${UNAVAILABLE[feed.unavailable_reason] || "unavailable"}. The trade ideas are not affected.`);
+    return;
+  }
+  const c = feed.counts;
+  document.getElementById("asof").textContent =
+    `Hours from ${utc(feed.window.start)} to ${utc(feed.window.end)}. Published ${utc(feed.generated_at)}.`;
+  const ongoing = feed.episodes.filter((e) => e.ongoing);
+  const ended = feed.episodes.filter((e) => !e.ongoing);
+  const listed = c.episodes_listed < c.episodes ? ` The ${gp.format(c.episodes_listed)} strongest are listed.` : "";
+  document.getElementById("now-note").textContent =
+    `${gp.format(c.episodes_ongoing)} moving in the newest hour, ${gp.format(c.episodes)} in the last 24 hours (${hours(c.alert_hours)} of alerts).${listed} Strongest first.`;
+  now.replaceChildren(...ongoing.map(moveCard));
+  if (!ongoing.length) now.replaceChildren(el("li", { text: "No item is moving unusually in the newest hour. Check back after the next update." }));
+  earlier.replaceChildren(...ended.map(moveCard));
+  if (!ended.length) earlier.replaceChildren(el("li", { text: "None listed." }));
+  fact(held, "Held back in all", hours(c.held_back_hours));
+  for (const code of feed.detector.reasons) {
+    fact(held, REASON_LABEL[code] || code, hours(c.held_back_by_reason[code]), `r-${code}`);
+  }
+  fact(held, "No Data grade", hours(c.grade_unknown_hours), "a-grade");
+}
+
 const PAGE = document.body.dataset.page;
 if (PAGE === "status") statusPage();
 else if (PAGE === "methodology") methodologyPage();
+else if (PAGE === "anomalies") anomaliesPage();
 else screener();

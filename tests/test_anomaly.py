@@ -354,7 +354,12 @@ def test_reason_codes_are_fixed():
     )
 
 
-def test_hourly_path_does_not_import_the_scan():
+def test_hourly_path_reaches_the_scan_only_through_the_fail_soft_feed():
+    """The scan runs in the hourly path only inside `anomaly_feed.feed`, which never raises
+    (tests/test_anomaly_feed.py checks a fault and a timeout still publish the hour)."""
     src = Path(__file__).resolve().parents[1] / "src" / "ge_intel"
-    for name in ("cli.py", "tasks.py", "build.py", "publish.py"):
+    for name in ("cli.py", "tasks.py", "build.py"):
         assert "anomaly" not in (src / name).read_text(), name
+    publish = (src / "publish.py").read_text()
+    calls = [line.strip() for line in publish.splitlines() if "anomaly_feed." in line]
+    assert calls == ["anomalies = anomaly_feed.feed("], calls

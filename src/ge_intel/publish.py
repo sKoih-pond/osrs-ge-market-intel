@@ -1,10 +1,11 @@
 """`publish`: the v1 data contract, validated, shipped as Worker static assets (ADR-0012, 0015).
 
-Builds `site/dist/` from `site/src/` plus two data files, `ge/data/v1/snapshot.json` and
-`ge/data/v1/status.json`, validates both against `contracts/v1/*.schema.json`, and, when
-`GE_DEPLOY=1`, deploys the assets-only Worker with Wrangler as a new version (ADR-0021). Only a
-deployed publish is recorded as `success`, because the freshness objective (AT4) is about what
-visitors can see; a build without a deploy is recorded as `built`.
+Builds `site/dist/` from `site/src/` plus the data files (`ge/data/v1/snapshot.json`,
+`status.json`, the paper record and the anomaly feed `anomalies.json`), validates each against
+`contracts/v1/*.schema.json`, and, when `GE_DEPLOY=1`, deploys the assets-only Worker with
+Wrangler as a new version (ADR-0021). Only a deployed publish is recorded as `success`, because
+the freshness objective (AT4) is about what visitors can see; a build without a deploy is
+recorded as `built`.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-from ge_intel import ops, paper, tax
+from ge_intel import anomaly_feed, ops, paper, tax
 from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import BUCKETS, Context
 from ge_intel.policies import CASUAL_V1, DATA_GRADE_V2
@@ -167,9 +168,15 @@ def snapshot_document(
     }
 
 
-def status_document(ctx: Context, end: datetime, generated_at: datetime) -> dict:
+def read_manifest(ctx: Context):
+    return ctx.lake.read(BUCKETS, columns=["bucket_start", "status"])
+
+
+def status_document(ctx: Context, end: datetime, generated_at: datetime, manifest=None) -> dict:
+    """`manifest`: the bucket manifest when the caller has read it (read here otherwise)."""
     runs = ops.runs(ctx.lake, ctx.cache)
-    manifest = ctx.lake.read(BUCKETS, columns=["bucket_start", "status"])
+    if manifest is None:
+        manifest = read_manifest(ctx)
     figures = ops.status_figures(
         manifest.to_pylist() if manifest is not None else [],
         [r for r in runs if r["task"] == "publish"],
@@ -237,6 +244,7 @@ def build_dist(
     dist: Path,
     record: dict | None = None,
     days: dict[str, dict] | None = None,
+    anomalies: dict | None = None,
 ) -> Path:
     if dist.exists():
         shutil.rmtree(dist)
@@ -248,6 +256,9 @@ def build_dist(
         docs.append(("paper", record))
         for name in ("paper", "paper_day"):
             shutil.copy(CONTRACTS / f"{name}.schema.json", data / "schema" / f"{name}.schema.json")
+    if anomalies is not None:
+        docs.append(("anomalies", anomalies))
+        shutil.copy(CONTRACTS / "anomalies.schema.json", data / "schema" / "anomalies.schema.json")
     for name, doc in docs:
         (data / f"{name}.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")
         if name in ("snapshot", "status"):
@@ -314,11 +325,21 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
         execution = None
     snapshot = snapshot_document(rows, end, generated_at, execution)
     record, days = paper_page(ctx.lake, end, generated_at)
-    status = status_document(ctx, end, generated_at)
+    manifest = read_manifest(ctx)  # read once, for the status page and the anomaly feed
+    status = status_document(ctx, end, generated_at, manifest)
     validate("snapshot", snapshot)
     validate("status", status)
+    # Optional and time-limited: any fault publishes the feed as unavailable (never raises).
+    anomalies = anomaly_feed.feed(
+        ctx, end, generated_at, manifest, table, ATTRIBUTION, LICENCE, validate
+    )
     dist = build_dist(
-        snapshot, status, Path(os.environ.get("GE_DIST_DIR", SITE / "dist")), record, days
+        snapshot,
+        status,
+        Path(os.environ.get("GE_DIST_DIR", SITE / "dist")),
+        record,
+        days,
+        anomalies,
     )
     deployed = os.environ.get("GE_DEPLOY") == "1"
     if deployed:
@@ -327,5 +348,6 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
         "status": "success" if deployed else "built",
         "deployed": deployed,
         "ideas_published": snapshot["counts"]["ideas_published"],
+        "anomaly_feed": anomalies.get("unavailable_reason", "published"),
         "dist": str(dist),
     }

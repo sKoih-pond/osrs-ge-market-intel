@@ -54,6 +54,8 @@ jobs:
         timeout-minutes: 12
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          # The anomaly feed (AT6): `off` publishes it as unavailable, no code change (runbook).
+          GE_ANOMALY_FEED: ${{ vars.GE_ANOMALY_FEED }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
