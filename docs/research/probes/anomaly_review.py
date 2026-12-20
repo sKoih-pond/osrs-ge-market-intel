@@ -120,6 +120,20 @@ def listing(out: Path, prices_path: Path) -> None:
     moves = sorted(abs(a["move_percent"]) for a in shown)
     q = [moves[round(p * (len(moves) - 1))] for p in (0.05, 0.25, 0.5, 0.75, 0.95)]
     print("absolute move, 5th/25th/50th/75th/95th percentile:", q)
+    # What one hour's feed would list: each 24-hour window ending on the hour, grouped as the feed
+    # groups it (the scan is the same; only the window's edges differ).
+    windows = []
+    for k in range(anomaly_feed.FEED_HOURS, int((END - START) / HOUR) + 1):
+        end = START + k * HOUR
+        inside = [a for a in shown if end - HOUR * anomaly_feed.FEED_HOURS <= a["hour"] < end]
+        eps_w = anomaly_feed.group_episodes(inside, end)
+        windows.append((len(eps_w), sum(e["ongoing"] for e in eps_w)))
+    for label, i in (("episodes", 0), ("ongoing", 1)):
+        v = sorted(w[i] for w in windows)
+        print(f"per 24-hour window, {label}: min {v[0]}, median {v[len(v) // 2]}, max {v[-1]}")
+    over = sum(w[0] > anomaly_feed.MAX_EPISODES for w in windows)
+    full = sum(w[1] >= anomaly_feed.MAX_EPISODES for w in windows)
+    print(f"windows {len(windows)}: over the cap {over}, ongoing alone filling it {full}")
     eps = sorted(episodes, key=lambda e: (e["first_alert_hour"], e["item_id"]))
     pick = [eps[round(i * (len(eps) - 1) / 19)] for i in range(20)]
     print(
