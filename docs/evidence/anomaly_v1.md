@@ -164,9 +164,10 @@ What the list shows before anyone reviews it:
 - **Moves that began during a hold-back.** Some episodes start with a long persistence and alert for one hour: Kodai wand had moved for 19 hours, Yew longbow (u) for 18. Their earlier hours were held back, so the feed shows the move late and briefly. The card's "Moving for" gives the full length.
 - **Long re-pricings.** Air orb alerted for 42 hours on a 2.8% move, and Magic shortbow scroll for 21. A re-priced item keeps moving against its 7-day median until the median catches up.
 
-**Known limits for the reviewer.** Both come from the page's order, not the detector, and the detector is left as it is:
+**Known limits for the reviewer.** The first and last come from the page's order, the middle one from the detector's measure; the detector is left as it is:
 
 - **Coarse price ticks rank first.** The page sorts by the size of the robust z. On a very cheap item one coin is a large share of the price, and a history with almost no spread gives a tiny MAD, so a one-coin change scores a huge z. In a preview built from this period, the top card was Bronze bolts, a 3 GP item down one coin (28.4%) with both sides flat, at z -77. It is a real change in the price, but not the strongest move in the market. Monkey nuts above is the same effect on one side.
+- **"Moving for" counts held-back hours.** Persistence is the detector's run of moved hours, held back or not, so a card's "Moving for" can span an outage hour. When an outage splits a move, both of its cards give the same start (review round 3).
 - **Every hour's list is cut at 100.** Every one of the 153 windows held more than 100 episodes. Moves still going never filled the cap (at most 76), so "Moving now" is always complete. "Earlier in the last 24 hours" lists the newest of the rest and leaves out the older ones, about 115 in a median hour. The page says when the list is cut and how many moves it leaves out, and the counts cover all of them.
 
 ## Review round 2
@@ -188,9 +189,9 @@ Plan step 8's remaining work: the Data grade join, one entry per episode, a cont
 
 - **Window.** Each hour the feed scans the 24 hours before the newest closed hour's end. It reads 193 hours of prices for them: the 24 hours, the hour before the first (its candidates need it), and 168 hours of history before that.
 - **Outages** come from the bucket manifest `publish` already reads, as ingest recorded them; the 12-recorded-buckets part of the `outage` rule still catches a bucket not fetched yet.
-- **The grade join.** The mart row with `price_window_start` T grades hour T (its `snapshot_at` is T + 1h). Today's partition comes from the table `publish` already reads; the hours before midnight UTC are read from the mart. An alert enters the feed only when both its checked hours are graded A or B. The scan's `grade_c` rule holds back a C. An hour with no grade is not "A or B", so it is left out of the feed and counted as `grade_unknown_hours`, not added as an eighth reason: the reason list stays fixed.
+- **The grade join.** The mart row with `price_window_start` T grades hour T (its `snapshot_at` is T + 1h). Today's partition comes from the table `publish` already reads; the hours before midnight UTC are read from the mart. An alert enters the feed only when both its checked hours are graded A or B, and carries the worse of the two. The scan's `grade_c` rule holds back a C. An hour with no grade is not "A or B", so it is left out of the feed and counted as `grade_unknown_hours`, not added as an eighth reason: the reason list stays fixed.
 - **Episodes.** A run of feed alerts for one item, the same way, in consecutive hours. Only alert rows are read, so a held-back or gated hour can only end an episode, never extend it, supply a figure or mark it ongoing. An episode carries its first and latest alert hours, how many alert hours, whether it is ongoing (its latest alert is the newest hour), and its latest alert's figures. `moving_since` is the latest alert's hour less its run length (`persistence_hours`), so an episode that began before the window says so. At most 100 are listed (ongoing first, then the newest, then the largest robust z); the counts cover all.
-- **Fail soft.** `publish` calls `feed` before it deploys, and `feed` never raises. Against R2 the reads and the scan run in a spawned child process stopped after 90 seconds, or at the run's budget if sooner (the deploy still follows it), and skipped when under 15 seconds are left. Any fault, a timeout, a document the schema rejects, or the kill switch (`GE_ANOMALY_FEED=off`) publishes the feed as unavailable with its reason, and the hour goes live as before. The run log's `publish` row records `anomaly_feed` and `anomaly_feed_seconds`.
+- **Fail soft.** `publish` calls `feed` before it deploys, and `feed` never raises. Against R2 the reads and the scan run in a spawned child process stopped after 90 seconds, or at the run's budget if sooner (the deploy still follows it), and skipped when under 15 seconds are left. Any fault, duplicate price rows (review round 3), a timeout, a document the schema rejects, or the kill switch (`GE_ANOMALY_FEED=off`) publishes the feed as unavailable with its reason, and the hour goes live as before. The run log's `publish` row records `anomaly_feed` and `anomaly_feed_seconds`.
 - **Licence.** The document carries the attribution and the CC BY-NC-SA 3.0 notice (ADR-0013), and the schema requires both.
 
 ### Reads, time and memory
@@ -209,13 +210,13 @@ Rejected: carrying the 7-day history between runs. An Actions cache would put li
 
 ### Tests
 
-32 tests in `tests/test_anomaly_feed.py`, synthetic prices only, plus two end-to-end:
+36 tests in `tests/test_anomaly_feed.py`, synthetic prices only, plus two end-to-end:
 
-- **The grade join:** a clean move on grade B data is one episode; no grade, or no grade for the hour before, keeps it out and counts it; a C for the hour after does not hold the hour back, and a C for the hour itself does (the key is the window's start); of two rows for an hour, the worse counts.
+- **The grade join:** a clean move on grade B data is one episode; no grade, or no grade for the hour before, keeps it out and counts it; a C for the hour after does not hold the hour back, and a C for the hour itself does (the key is the window's start); of two rows for an hour, the worse counts; the card shows the worse of the two checked hours' grades.
 - **Precision at the feed:** for each of the seven reasons, its fault injected into a clean move produces a valid document with no episode, the reason counted, and a test checks every reason has its case.
 - **Episodes:** a six-hour move is one episode with its latest figures; an outage in the newest hour of a three-hour move leaves the hour before as the episode, not ongoing; an outage mid-move splits it in two; a gap or a change of direction starts a new one; the order and the cap.
 - **Contract:** the document validates and carries the licence; each unavailable reason validates; the schema refuses grade C or `unknown`, a persistence of 1, a missing list or licence, and an unavailable document with episodes.
-- **Fail soft:** a fault, a timeout, no time left and the kill switch each publish the feed as unavailable; a document the schema rejects is never published; `run_limited` stops a slow child; the child-process path reads and scans a lake and returns the same answer as in-process; the read covers exactly 193 hours. End to end, a fault in the feed leaves the hour built, `snapshot.json` valid, and `anomalies.json` unavailable. `tests/test_anomaly.py`'s import test now checks that the scan reaches the hourly path only through `anomaly_feed.feed`.
+- **Fail soft:** a fault, a timeout, no time left and the kill switch each publish the feed as unavailable; a document the schema rejects is never published; `run_limited` stops a slow child; the child-process path reads and scans a lake and returns the same answer as in-process; the read covers exactly 193 hours; the child gets only the window's outages, and today's rows by file; duplicate price rows turn the feed off. End to end, a fault in the feed leaves the hour built, `snapshot.json` valid, and `anomalies.json` unavailable. `tests/test_anomaly.py`'s import test now checks that the scan reaches the hourly path only through `anomaly_feed.feed`.
 
 ### Mutation check at the feed (by hand)
 
@@ -245,6 +246,31 @@ Checked on 20 December against the Design Foundations pre-ship checklist, in Chr
 - **Targets:** the disclosure is 44 px tall; the inline definition links follow the screener's pattern.
 - **Contrast:** the page uses only the existing role tokens.
 - **Unavailable and missing:** both states were checked, an unavailable document and a 404.
+
+## Review round 3 (20 December, the feed)
+
+An independent reviewer was given the diff, not these notes. It tried three things: to make `publish` raise, hang or overrun its budget through the feed; to get a data fault or an ungraded hour into the published episodes; and to break the contract or the page. Each finding was reproduced before it was fixed.
+
+| Finding | Outcome |
+|---|---|
+| **Duplicate price rows let faults through.** A bucket stored twice in `silver/prices_5m` counts as two trades in two buckets, because the scan counts rows. So a single-trade side passed `single_trade`, and a doubled spike bucket survived the one-bucket trim: published at +64.5% with "13 of 12 buckets". Ingest's replace-where and the daily `check_duplicates` make this unlikely, but that check runs after `publish`. | Fixed in the feed, and the detector is unchanged. `check_unique` turns the whole feed off (`failed`, with the count logged) when any item and bucket has two rows. Test: duplicate price rows. The reviewer's two reproductions now stop there. |
+| **The time limit did not cover starting the child.** With spawn, `start()` blocks until the child has read its arguments, and the feed passed today's mart rows and the whole manifest as arguments. Measured with production-sized inputs, `feed` returned 1.3 seconds after the run's deadline. A child that stalled while starting could block for longer; this was simulated only, with no trigger found. | Fixed. Today's rows reach the child through a temporary parquet file, and the manifest is cut to its outage rows in the window, so the arguments are small. The limit is timed from before `start()`. With the same inputs `feed` now returns 0.04 to 0.07 seconds after the deadline. Tests: the child path through the file, and the window's outages. |
+| **The card showed only the alert hour's grade.** With the hour before graded B and the alert hour A, the card read "Data A", though the gate relied on both hours. | Fixed. A shown alert carries the worse of its two grades, and its evidence names the hour before's grade when the two differ. Test: the worse of the two checked grades. |
+| **A real 6 GP move on a 2,000,000 GP item read "Up 0.0%".** | Fixed on the page: a move under 0.05% reads "under 0.1%". The robust z still shows its size. |
+| **Wrong words.** The schema said the list holds "the strongest", and the page printed item-hour counts as "hours". | Fixed. The schema now says those still moving come first, then the newest. The page says "item-hours". |
+| **"Moving for" counts held-back hours.** The detector's persistence counts every moved hour, held back or not, an outage hour included. When an outage splits a move into two episodes, both cards give the same start. | Kept, with the reason. Persistence is the detector's measure (`anomaly.py`), and the definition on the page says it is the run of moved hours. Changing it would change which hours alert. Recorded under known limits. |
+
+What held up, in brief:
+
+- **Nothing escaped `feed()`.** The reviewer tried a fault inside the child, an answer that cannot be pickled, a child that exits without answering, a 200,000-entry answer, and a child that hangs after answering. `run_limited` behaved the same under Python 3.12, the runner's version.
+- **The grade join** stayed keyed on `price_window_start`, and the worse of two rows won. Across midnight on a real Delta table, the first hour's grade came from the day before's partition.
+- **The page** has no HTML sinks; an item name carrying markup renders as text. Every unavailable reason and a 404 render their messages.
+- **Not verified:**
+  - the runner's real time and memory;
+  - whether a daily-compaction run plus the feed nears the guard's per-run cap of 5,000 Class B (today's typical run is about 1,171, the feed adds at most 452, and #48 at most 763);
+  - whether `score_paper` is deferred more often once the feed uses part of the budget.
+
+  The first live runs answer these: `anomaly_feed_seconds` and the guard's `previous_window`.
 
 ## Not done yet
 

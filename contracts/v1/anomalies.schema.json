@@ -126,7 +126,7 @@
           "$ref": "#/$defs/count"
         },
         "episodes_listed": {
-          "description": "Episodes in the episodes list: the strongest, at most 100.",
+          "description": "Episodes in the episodes list, at most 100: those still moving first, then the newest.",
           "$ref": "#/$defs/count"
         },
         "held_back_hours": {
@@ -346,6 +346,7 @@
           "minimum": 0
         },
         "data_grade": {
+          "description": "The worse of the latest alert hour's grade and the hour before's: the gate needs both A or B.",
           "enum": [
             "A",
             "B"

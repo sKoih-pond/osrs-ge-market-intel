@@ -368,10 +368,17 @@ function hours(n) {
   return `${gp.format(n)} hour${n === 1 ? "" : "s"}`;
 }
 
+// Counts across items: one item in one hour is one item-hour.
+function itemHours(n) {
+  return `${gp.format(n)} item-hour${n === 1 ? "" : "s"}`;
+}
+
 function moveCard(e) {
   const up = e.direction === "up";
   const word = up ? "Up" : "Down";
-  const pct = `${Math.abs(e.move_percent).toFixed(1)}%`;
+  // A tiny share of a dear item's price still rounds to 0.0: say so in words.
+  const size = Math.abs(e.move_percent);
+  const pct = size < 0.05 ? "under 0.1%" : `${size.toFixed(1)}%`;
   const facts = el("dl", { class: "facts" });
   fact(facts, "Robust z", `${e.z > 0 ? "+" : ""}${e.z.toFixed(1)}`, "a-z");
   fact(facts, "Moving for", `${hours(e.persistence_hours)}, since ${utc(e.moving_since)}`, "a-persistence");
@@ -444,7 +451,7 @@ async function anomaliesPage() {
   const cut = c.episodes_listed < c.episodes;
   const listed = cut ? ` Only ${gp.format(c.episodes_listed)} are listed: moving now first, then the newest.` : "";
   document.getElementById("now-note").textContent =
-    `${gp.format(c.episodes_ongoing)} moving in the newest hour, strongest first. ${gp.format(c.episodes)} in the last 24 hours (${hours(c.alert_hours)} of alerts).${listed}`;
+    `${gp.format(c.episodes_ongoing)} moving in the newest hour, strongest first. ${gp.format(c.episodes)} in the last 24 hours (${itemHours(c.alert_hours)} of alerts).${listed}`;
   now.replaceChildren(...ongoing.map(moveCard));
   if (!ongoing.length) now.replaceChildren(el("li", { text: "No item is moving unusually in the newest hour. Check back after the next update." }));
   earlier.replaceChildren(...ended.map(moveCard));
@@ -454,11 +461,11 @@ async function anomaliesPage() {
   } else if (cut) {
     earlier.append(el("li", { text: `${gp.format(c.episodes - c.episodes_listed)} older moves are not listed.` }));
   }
-  fact(held, "Held back in all", hours(c.held_back_hours));
+  fact(held, "Held back in all", itemHours(c.held_back_hours));
   for (const code of feed.detector.reasons) {
-    fact(held, REASON_LABEL[code] || code, hours(c.held_back_by_reason[code]), `r-${code}`);
+    fact(held, REASON_LABEL[code] || code, itemHours(c.held_back_by_reason[code]), `r-${code}`);
   }
-  fact(held, "No Data grade", hours(c.grade_unknown_hours), "a-grade");
+  fact(held, "No Data grade", itemHours(c.grade_unknown_hours), "a-grade");
 }
 
 const PAGE = document.body.dataset.page;

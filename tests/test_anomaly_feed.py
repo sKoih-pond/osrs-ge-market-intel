@@ -13,6 +13,7 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from test_anomaly import (
     FIRST,
@@ -92,6 +93,38 @@ def test_a_clean_move_on_grade_b_data_is_one_episode():
     counts = body["counts"]
     assert counts["alert_hours"] == 1 and counts["episodes"] == counts["episodes_ongoing"] == 1
     assert counts["held_back_hours"] == 0 and counts["grade_unknown_hours"] == 0
+
+
+def test_the_card_shows_the_worse_of_the_two_checked_grades():
+    """The gate relied on both hours, so the card never shows a better grade than either."""
+    rows = ALL_B + graded(H, grade="A")  # the alert hour has a B row and an A row: B, the worse
+    assert feed_body(make_prices(move(1.2)), rows)["episodes"][0]["data_grade"] == "B"
+    rows = [r for r in ALL_B if r["price_window_start"] != H] + graded(H, grade="A")
+    (e,) = feed_body(make_prices(move(1.2)), rows)["episodes"]  # hour before B, alert hour A
+    assert e["data_grade"] == "B"
+    assert "Data grade A" in e["evidence"] and "Data grade B in the hour before" in e["evidence"]
+
+
+def test_duplicate_price_rows_keep_the_whole_feed_off():
+    """A bucket stored twice counts as two trades and two buckets in the scan, and a doubled
+    spike survives its trim (review round 3), so duplicates publish no feed at all."""
+    prices = make_prices(move(1.2))
+    hour = pc_rows_in_hour(prices, H)
+    doubled = pa.concat_tables([prices, hour.slice(0, 1)])
+    with pytest.raises(anomaly_feed.FeedUnavailable, match="1 duplicate price rows"):
+        feed_body(doubled)
+    feed_body(prices)  # the same prices once each are fine
+
+
+def pc_rows_in_hour(prices, hour):
+    import pyarrow.compute as pc
+
+    starts = prices["bucket_start"]
+    keep = pc.and_(
+        pc.greater_equal(starts, pa.scalar(hour, starts.type)),
+        pc.less(starts, pa.scalar(hour + HOUR, starts.type)),
+    )
+    return prices.filter(keep)
 
 
 def test_no_grade_is_not_grade_a_or_b():
@@ -377,12 +410,27 @@ def test_the_child_process_path_reads_and_scans_a_lake(tmp_path):
     prices = make_prices(move(1.2))
     lake.write(PRICES, prices, mode="append", partition_by=["bucket_date"])
     child_lake = Lake(root=str(tmp_path), store=None)
+    today = tmp_path / "today.parquet"  # as `feed` hands the child today's rows: by file
+    pq.write_table(pa.Table.from_pylist(ALL_B, schema=pa.schema(anomaly_feed._MART_TYPES)), today)
+    outages = anomaly_feed.window_outages(manifest_for(prices), END)
     out = anomaly_feed.run_limited(
-        120, anomaly_feed.compute, child_lake, END, manifest_for(prices), ALL_B
+        120, anomaly_feed.compute_from_file, child_lake, END, outages, str(today)
     )
     assert out == anomaly_feed.compute(child_lake, END, manifest_for(prices), ALL_B)
     (e,) = out["episodes"]
     assert e["item_id"] == TARGET and e["last_alert_hour"] == H
+
+
+def test_the_child_gets_only_the_window_s_outages():
+    old = END - anomaly_feed.READ_WINDOW - HOUR
+    manifest = pa.table(
+        {
+            "bucket_start": pa.array([old, H, H + FIVE_MIN], anomaly.TS),
+            "status": pa.array(["outage", "outage", "ok"]),
+        }
+    )
+    got = anomaly_feed.window_outages(manifest, END).column("bucket_start").to_pylist()
+    assert got == [H]
 
 
 def test_the_read_covers_the_history_the_scan_needs(tmp_path):

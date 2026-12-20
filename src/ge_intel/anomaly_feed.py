@@ -33,11 +33,14 @@ import dataclasses
 import json
 import multiprocessing
 import os
+import tempfile
+import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 
 from ge_intel import anomaly
 from ge_intel.build import SNAPSHOT
@@ -168,8 +171,18 @@ def grades_from(mart: list[dict]) -> pa.Table:
 # --------------------------------------------------------------------------- the feed body
 
 
+def check_unique(prices: pa.Table) -> None:
+    """One row per item and bucket, or no feed: the scan counts rows, so a bucket stored twice
+    would count as two trades and two buckets, and a doubled spike would survive the trim
+    (review round 3). The daily duplicate check comes after `publish`, so the feed checks."""
+    keys = prices.group_by(["item_id", "bucket_start"]).aggregate([([], "count_all")])
+    if keys.num_rows != prices.num_rows:
+        raise FeedUnavailable("failed", f"{prices.num_rows - keys.num_rows} duplicate price rows")
+
+
 def body(prices: pa.Table, mart: list[dict], manifest: pa.Table, end: datetime) -> dict:
     """The scan over the feed's hours, gated and grouped into episodes."""
+    check_unique(prices)
     grades = grades_from(mart)
     alerts, held = anomaly.scan(
         prices,
@@ -185,17 +198,23 @@ def body(prices: pa.Table, mart: list[dict], manifest: pa.Table, end: datetime) 
 def gate(alerts: list[dict], mart: list[dict]) -> tuple[list[dict], int]:
     """The alerts whose two checked hours are both graded A or B, and how many were left out.
     A C never reaches here (the scan's `grade_c` rule holds it back), so what is left out had
-    no grade."""
+    no grade. A shown alert carries the worse of its two grades, and names the hour before's
+    when it differs, so the card never shows a better grade than the gate relied on."""
     grade: dict = {}
     for r in mart:  # of two rows for one item-hour, the worse, as the scan takes it
         key = (r["item_id"], r["price_window_start"])
         grade[key] = max(grade.get(key) or "", r["data_grade"] or "") or None
-    shown = [
-        a
-        for a in alerts
-        if grade.get((a["item_id"], a["hour"] - HOUR)) in GRADED
-        and grade.get((a["item_id"], a["hour"])) in GRADED
-    ]
+    shown = []
+    for a in alerts:
+        before = grade.get((a["item_id"], a["hour"] - HOUR))
+        now = grade.get((a["item_id"], a["hour"]))
+        if before not in GRADED or now not in GRADED:
+            continue
+        if before == now:
+            shown.append(a)
+        else:
+            evidence = [*a["evidence"], f"Data grade {before} in the hour before"]
+            shown.append({**a, "data_grade": max(before, now), "evidence": evidence})
     return shown, len(alerts) - len(shown)
 
 
@@ -333,13 +352,14 @@ def run_limited(seconds: float, fn, *args):
     """`fn(*args)` in a new process, stopped after `seconds` (TimeoutError); a fault in it comes
     back as a RuntimeError with its repr. Spawned, never forked: the run's own process holds
     delta-rs's threads. (The same pattern as PR #48's shadow task.)"""
+    stop = time.monotonic() + seconds  # the limit covers starting the child too
     mp = multiprocessing.get_context("spawn")
     receive, send = mp.Pipe(duplex=False)
     child = mp.Process(target=_answer, args=(send, fn, *args), daemon=True)
-    child.start()
+    child.start()  # keep `args` small: start() blocks until the child has read them
     send.close()
     try:
-        if not receive.poll(seconds):
+        if not receive.poll(max(0.0, stop - time.monotonic())):
             raise TimeoutError(f"no answer within {seconds:.0f} s; stopped")
         ok, value = receive.recv()  # EOFError if the process died without answering
     finally:
@@ -356,6 +376,22 @@ def compute(lake, end: datetime, manifest: pa.Table, today: list[dict]) -> dict:
     earlier = read_earlier_grades(lake, end)
     mart = (earlier.to_pylist() if earlier is not None else []) + today
     return body(read_prices(lake, end), mart, manifest, end)
+
+
+def compute_from_file(lake, end: datetime, outages: pa.Table, today_path: str) -> dict:
+    """The child's entry. Today's mart rows come through a file and the manifest as its outage
+    rows in the window only, so what `start()` hands the child stays small (review round 3)."""
+    return compute(lake, end, outages, pq.read_table(today_path).to_pylist())
+
+
+def window_outages(manifest: pa.Table, end: datetime) -> pa.Table:
+    """The manifest's outage rows the scan can use: those from the read window's start on."""
+    since = pa.scalar(end - READ_WINDOW, manifest.schema.field("bucket_start").type)
+    keep = pc.and_(
+        pc.equal(manifest["status"], "outage"),
+        pc.greater_equal(manifest["bucket_start"], since),
+    )
+    return manifest.filter(keep)
 
 
 def time_limit(ctx) -> float:
@@ -384,18 +420,22 @@ def feed(
             raise FeedUnavailable("switched_off")
         if manifest is None:
             raise FeedUnavailable("failed", "no bucket manifest")
-        rows = mart_rows(today, end).to_pylist()
+        rows = mart_rows(today, end)
         if not ctx.lake.storage_options:  # a local lake cannot stall: in this process
-            out = compute(ctx.lake, end, manifest, rows)
+            out = compute(ctx.lake, end, manifest, rows.to_pylist())
         else:
             seconds = time_limit(ctx)
             if seconds < MIN_SECONDS:
                 raise FeedUnavailable("out_of_time", f"{seconds:.0f} s left")
             child_lake = dataclasses.replace(ctx.lake, store=None, commits=[])
-            try:
-                out = run_limited(seconds, compute, child_lake, end, manifest, rows)
-            except TimeoutError as exc:
-                raise FeedUnavailable("timed_out", str(exc)) from exc
+            outages = window_outages(manifest, end)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "today.parquet")
+                pq.write_table(rows, path)
+                try:
+                    out = run_limited(seconds, compute_from_file, child_lake, end, outages, path)
+                except TimeoutError as exc:
+                    raise FeedUnavailable("timed_out", str(exc)) from exc
         doc = document(out, end, generated_at, attribution, licence)
         if validate is not None:
             validate("anomalies", doc)
