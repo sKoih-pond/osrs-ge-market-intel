@@ -10,7 +10,8 @@
     "utc": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"},
     "gp": {"type": "integer"},
     "count": {"type": "integer", "minimum": 0},
-    "grade": {"enum": ["A", "B", "C"]}
+    "grade": {"enum": ["A", "B", "C"]},
+    "share": {"type": "number", "minimum": 0, "maximum": 1}
   },
   "properties": {
     "contract": {"const": "ge-intel/v1/snapshot"},
@@ -62,6 +63,21 @@
         "window_days": {"type": "integer", "minimum": 1},
         "min_filled_ideas": {"type": "integer", "minimum": 1},
         "a_min_share_kept_percent": {"type": "integer", "minimum": 0, "maximum": 100}
+      }
+    },
+    "prediction": {
+      "type": "object",
+      "description": "The chance of profit (1.2.0): its version and, when available, the frozen parameters it used. docs/methodology/prediction.md",
+      "additionalProperties": false,
+      "required": ["version", "available", "predicted_at", "definition"],
+      "properties": {
+        "version": {"type": "string"},
+        "available": {"type": "boolean"},
+        "predicted_at": {"$ref": "#/$defs/utc"},
+        "definition": {"type": "string"},
+        "params_version": {"type": "string"},
+        "fitted_through": {"$ref": "#/$defs/utc"},
+        "calibration_days": {"type": "integer", "minimum": 1}
       }
     },
     "regime_id": {"type": "string"},
@@ -127,6 +143,33 @@
                   "realised_gp": {"type": "integer"},
                   "promised_gp": {"type": "integer"},
                   "share_kept_percent": {"type": ["number", "null"]}
+                }
+              }
+            ]
+          },
+          "prediction": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["available", "p_profit", "band", "band_hit_rate", "band_n", "band_p10_kept", "params_version"],
+                "properties": {
+                  "available": {"const": true},
+                  "p_profit": {"$ref": "#/$defs/share"},
+                  "band": {"enum": ["0.0-0.1", "0.1-0.2", "0.2-0.3", "0.3-0.4", "0.4-0.5", "0.5-0.6", "0.6-0.7", "0.7-0.8", "0.8-0.9", "0.9-1.0"]},
+                  "band_hit_rate": {"$ref": "#/$defs/share"},
+                  "band_n": {"$ref": "#/$defs/count"},
+                  "band_p10_kept": {"type": "number"},
+                  "params_version": {"type": "string"}
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["available", "reason"],
+                "properties": {
+                  "available": {"const": false},
+                  "reason": {"const": "insufficient_history"}
                 }
               }
             ]

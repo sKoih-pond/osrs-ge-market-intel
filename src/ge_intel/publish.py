@@ -31,7 +31,9 @@ from ge_intel.timegrid import iso
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
 CONTRACTS = ROOT / "contracts" / "v1"
-CONTRACT_VERSION = "1.1.0"  # 1.1.0 (5 December 2026): the Execution grade, optional
+# 1.1.0 (5 December 2026): the Execution grade; 1.2.0 (19 December): the chance of profit. Both
+# optional, and status.json carries the same version.
+CONTRACT_VERSION = "1.2.0"
 PAPER_CONTRACT_VERSION = "1.1.0"  # paper.json and paper/<day>.json; 1.1.0 (19 December): accuracy
 MAX_IDEAS = 100
 STALE_AFTER_MINUTES = 120  # AT3: every page warns once data is more than 2 hours old
@@ -41,6 +43,12 @@ ATTRIBUTION = (
     "trademark of Jagex Ltd; this non-commercial project is not affiliated with Jagex."
 )
 LICENCE = {"name": "CC BY-NC-SA 3.0", "url": "https://creativecommons.org/licenses/by-nc-sa/3.0/"}
+PREDICTION_DEFINITION = (
+    "The chance that following the idea makes money (realised GP above 0 under the paper record's "
+    "scorer; an idea that buys nothing counts as no profit): the item's own record pulled towards "
+    "similar ideas of the hour, mapped to how often such estimates came true. A simulation-based "
+    "estimate; it does not change the ranking. docs/methodology/prediction.md"
+)
 
 
 class ContractViolation(ValueError):
@@ -79,15 +87,34 @@ def execution_record(grade: dict | None) -> dict | None:
     }
 
 
+def prediction_object(pred: dict | None, params: dict) -> dict:
+    """One idea's chance of profit; unrated (under 30 filled ideas) is too little history."""
+    if pred is None or pred["grade"] == "unrated" or pred["p"] is None:
+        return {"available": False, "reason": "insufficient_history"}
+    return {
+        "available": True,
+        "p_profit": pred["p"],
+        "band": pred["band"],
+        "band_hit_rate": pred["band_hit_rate"],
+        "band_n": pred["band_n"],
+        "band_p10_kept": pred["band_p10_kept"],
+        "params_version": params["params_version"],
+    }
+
+
 def snapshot_document(
     rows: list[dict],
     end: datetime,
     generated_at: datetime,
     execution: dict[int, dict] | None = None,
+    predictions: dict[int, dict] | None = None,
+    params: dict | None = None,
 ) -> dict:
     """`execution`: each item's Execution grade at `end` (`paper.grades_for`); None when the record
     could not be read or does not exist yet, so the page says the grade is unavailable rather
-    than "not rated"."""
+    than "not rated". `predictions` (`paper.predictions_from`, with its `params`): each idea's
+    chance of profit; None leaves it out and says it is unavailable."""
+    predicted = predictions is not None and params is not None
     ideas = sorted((r for r in rows if r["is_idea"]), key=lambda r: r["idea_rank"])
     grades = [r["data_grade"] for r in rows]
     exempt_count = sum(1 for _ in (SEEDS / "tax_exemptions.csv").open()) - 1
@@ -116,6 +143,21 @@ def snapshot_document(
             "window_days": paper.GRADE_DAYS,
             "min_filled_ideas": paper.GRADE_MIN_FILLED,
             "a_min_share_kept_percent": round(100 * paper.GRADE_A_CAPTURE),
+        },
+        "prediction": {
+            "version": paper.PREDICTION_VERSION,
+            "available": predicted,
+            "predicted_at": iso(end),
+            "definition": PREDICTION_DEFINITION,
+            **(
+                {
+                    "params_version": params["params_version"],
+                    "fitted_through": params["fitted_through"],
+                    "calibration_days": params["calibration_days"],
+                }
+                if predicted
+                else {}
+            ),
         },
         "regime_id": rows[0]["regime_id"] if rows else "unknown",
         "counts": {
@@ -161,12 +203,36 @@ def snapshot_document(
                     "execution_grade"
                 ),
                 "execution_record": execution_record((execution or {}).get(r["item_id"])),
+                **(
+                    {"prediction": prediction_object(predictions.get(r["item_id"]), params)}
+                    if predicted
+                    else {}
+                ),
             }
             for r in ideas[:MAX_IDEAS]
         ],
         "attribution": ATTRIBUTION,
         "licence": LICENCE,
     }
+
+
+def snapshot_with_prediction(
+    rows: list[dict], end: datetime, generated_at: datetime, execution: dict[int, dict] | None
+) -> dict:
+    """The snapshot with each idea's chance of profit, built from the grades already read (no
+    read of its own). It is optional: any fault, a broken contract included, publishes the
+    snapshot without it, so the hour still goes live (AT4)."""
+    if execution is not None:
+        try:
+            params = paper.prediction_params()
+            predictions = paper.predictions_from(execution, rows, params)
+            doc = snapshot_document(rows, end, generated_at, execution, predictions, params)
+            validate("snapshot", doc)
+            json.dumps(doc, allow_nan=False)  # NaN passes the schema but is not JSON
+            return doc
+        except Exception as exc:
+            print(json.dumps({"event": "prediction_unavailable", "error": repr(exc)}), flush=True)
+    return snapshot_document(rows, end, generated_at, execution)
 
 
 def read_manifest(ctx: Context):
@@ -324,7 +390,7 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
     except Exception as exc:  # optional field: a fault here must not stop the hour going live
         print(json.dumps({"event": "execution_grade_unavailable", "error": repr(exc)}), flush=True)
         execution = None
-    snapshot = snapshot_document(rows, end, generated_at, execution)
+    snapshot = snapshot_with_prediction(rows, end, generated_at, execution)
     record, days = paper_page(ctx.lake, end, generated_at)
     manifest = read_manifest(ctx)  # read once, for the status page and the anomaly feed
     status = status_document(ctx, end, generated_at, manifest)
