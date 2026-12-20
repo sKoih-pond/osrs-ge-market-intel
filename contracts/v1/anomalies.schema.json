@@ -1,0 +1,365 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kohstack.tech/ge/data/v1/schema/anomalies.schema.json",
+  "title": "GE unusual price moves (anomaly feed)",
+  "description": "Moves of at least 3 robust z against the item's 7-day median that persisted two hours on grade A or B data, one entry per episode, from the last 24 hours (AT6, docs/evidence/anomaly_v1.md). Candidates that look like data faults are held back and counted by reason. Hours are labelled by their start; times are UTC, ISO 8601 with a Z suffix.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "contract_version",
+    "generated_at",
+    "data_as_of",
+    "available",
+    "detector",
+    "window",
+    "attribution",
+    "licence"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ge-intel/v1/anomalies"
+    },
+    "contract_version": {
+      "type": "string",
+      "pattern": "^1\\.\\d+\\.\\d+$"
+    },
+    "generated_at": {
+      "$ref": "#/$defs/utc"
+    },
+    "data_as_of": {
+      "$ref": "#/$defs/utc"
+    },
+    "available": {
+      "type": "boolean"
+    },
+    "unavailable_reason": {
+      "description": "Why the feed is not published this hour; the hour itself went live.",
+      "enum": [
+        "switched_off",
+        "out_of_time",
+        "timed_out",
+        "failed"
+      ]
+    },
+    "detector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "z_min",
+        "side_z_min",
+        "history_hours",
+        "min_history_hours",
+        "persist_hours",
+        "stale_minutes",
+        "reasons"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "z_min": {
+          "type": "number"
+        },
+        "side_z_min": {
+          "type": "number"
+        },
+        "history_hours": {
+          "type": "integer"
+        },
+        "min_history_hours": {
+          "type": "integer"
+        },
+        "persist_hours": {
+          "type": "integer"
+        },
+        "stale_minutes": {
+          "type": "integer"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reason"
+          }
+        }
+      }
+    },
+    "window": {
+      "description": "The hours scanned: alerts whose hour starts at or after start and before end.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/utc"
+        },
+        "end": {
+          "$ref": "#/$defs/utc"
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "alert_hours",
+        "episodes",
+        "episodes_ongoing",
+        "episodes_listed",
+        "held_back_hours",
+        "held_back_by_reason",
+        "grade_unknown_hours"
+      ],
+      "properties": {
+        "alert_hours": {
+          "description": "Item-hours shown as alerts (grade A or B in both checked hours).",
+          "$ref": "#/$defs/count"
+        },
+        "episodes": {
+          "$ref": "#/$defs/count"
+        },
+        "episodes_ongoing": {
+          "$ref": "#/$defs/count"
+        },
+        "episodes_listed": {
+          "description": "Episodes in the episodes list, at most 100: those still moving first, then the newest.",
+          "$ref": "#/$defs/count"
+        },
+        "held_back_hours": {
+          "description": "Candidate item-hours held back as possible data faults.",
+          "$ref": "#/$defs/count"
+        },
+        "held_back_by_reason": {
+          "description": "Held-back item-hours by reason; one can carry several, so these can sum to more than held_back_hours.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "outage",
+            "grade_c",
+            "single_trade",
+            "stale_side",
+            "one_bucket_spike",
+            "one_sided",
+            "no_history"
+          ],
+          "properties": {
+            "outage": {
+              "$ref": "#/$defs/count"
+            },
+            "grade_c": {
+              "$ref": "#/$defs/count"
+            },
+            "single_trade": {
+              "$ref": "#/$defs/count"
+            },
+            "stale_side": {
+              "$ref": "#/$defs/count"
+            },
+            "one_bucket_spike": {
+              "$ref": "#/$defs/count"
+            },
+            "one_sided": {
+              "$ref": "#/$defs/count"
+            },
+            "no_history": {
+              "$ref": "#/$defs/count"
+            }
+          }
+        },
+        "grade_unknown_hours": {
+          "description": "Alert item-hours left out because a checked hour had no Data grade.",
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "episodes": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/episode"
+      }
+    },
+    "attribution": {
+      "type": "string",
+      "minLength": 1
+    },
+    "licence": {
+      "type": "object",
+      "required": [
+        "name",
+        "url"
+      ],
+      "properties": {
+        "name": {
+          "const": "CC BY-NC-SA 3.0"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "available": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "counts",
+          "episodes"
+        ],
+        "not": {
+          "required": [
+            "unavailable_reason"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "unavailable_reason"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "counts"
+              ]
+            },
+            {
+              "required": [
+                "episodes"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "utc": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "hour": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:00:00Z$"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reason": {
+      "enum": [
+        "outage",
+        "grade_c",
+        "single_trade",
+        "stale_side",
+        "one_bucket_spike",
+        "one_sided",
+        "no_history"
+      ]
+    },
+    "episode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "item_id",
+        "name",
+        "direction",
+        "first_alert_hour",
+        "last_alert_hour",
+        "alert_hours",
+        "ongoing",
+        "moving_since",
+        "move_percent",
+        "z",
+        "persistence_hours",
+        "high_volume",
+        "low_volume",
+        "data_grade",
+        "evidence"
+      ],
+      "properties": {
+        "item_id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "direction": {
+          "enum": [
+            "up",
+            "down"
+          ]
+        },
+        "first_alert_hour": {
+          "description": "Start of the episode's first alert hour inside the window.",
+          "$ref": "#/$defs/hour"
+        },
+        "last_alert_hour": {
+          "description": "Start of its latest alert hour; the figures below are that hour's.",
+          "$ref": "#/$defs/hour"
+        },
+        "alert_hours": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ongoing": {
+          "description": "The latest alert hour is the newest hour scanned.",
+          "type": "boolean"
+        },
+        "moving_since": {
+          "description": "Start of the run of hours the mid moved the same way, ending at the latest alert hour (persistence_hours long). Earlier hours of the run may have been held back or not yet persistent.",
+          "$ref": "#/$defs/hour"
+        },
+        "move_percent": {
+          "description": "The hour's mid (mean of the two sides' VWAPs) against its 7-day median.",
+          "type": "number"
+        },
+        "z": {
+          "description": "Robust z of the mid: (mid - median) / (1.4826 x MAD) over the 7-day history.",
+          "type": "number"
+        },
+        "persistence_hours": {
+          "description": "Hours in a row the mid moved the same way, counted within the 8 days the feed reads.",
+          "type": "integer",
+          "minimum": 2
+        },
+        "high_volume": {
+          "description": "Instant-buy volume in the hour.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "low_volume": {
+          "description": "Instant-sell volume in the hour.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "data_grade": {
+          "description": "The worse of the latest alert hour's grade and the hour before's: the gate needs both A or B.",
+          "enum": [
+            "A",
+            "B"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

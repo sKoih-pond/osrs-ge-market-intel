@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>GE unusual price moves | kohstack</title>
+  <meta name="description" content="Old School RuneScape Grand Exchange items whose price moved far from its usual level for two hours or more, on sound trade data. Likely data faults are held back with their reason.">
+  <link rel="stylesheet" href="/ge/style.css">
+  <script src="/ge/app.js" defer></script>
+</head>
+<body data-page="anomalies">
+  <a class="skip" href="#moves">Skip to the moves</a>
+  <div id="stale" class="banner" role="status" hidden></div>
+  <header class="site">
+    <p class="crumbs"><a href="/">kohstack</a> / <a href="/ge/">GE market intelligence</a> / Unusual price moves</p>
+    <h1>Unusual price moves</h1>
+    <p class="lede">Items whose price moved far from its own usual level and stayed there for at least two hours, on trade data graded A or B. A move that looks like a fault in the data is held back and counted below, never shown as a market move. Updated hourly, from the last 24 hours.</p>
+    <p id="asof" class="asof">Loading the latest data…</p>
+    <nav aria-label="Pages"><a href="/ge/">Trade ideas</a> · <a href="/ge/methodology/">Paper record</a> · <a href="/ge/status/">Pipeline status</a> · <a href="#definitions">How each figure is worked out</a></nav>
+  </header>
+  <main id="moves">
+    <p id="unavailable" class="banner" role="status" hidden></p>
+    <section aria-labelledby="now-h">
+      <h2 id="now-h">Moving now</h2>
+      <p id="now-note" class="note">Moves whose latest alert is the newest hour, strongest first.</p>
+      <ol id="now" class="ideas" aria-live="polite"></ol>
+    </section>
+    <section aria-labelledby="earlier-h">
+      <h2 id="earlier-h">Earlier in the last 24 hours</h2>
+      <p class="note">Moves that have stopped alerting, newest first. A move stops alerting when its price settles, or when an hour of it is held back below.</p>
+      <ol id="earlier" class="ideas"></ol>
+    </section>
+    <section aria-labelledby="held-h">
+      <h2 id="held-h">Held back as possible data faults</h2>
+      <p id="held-note" class="note">Item-hours that moved far enough but failed a data check, by reason. One item-hour can fail several checks, so the reasons can add up to more than the total.</p>
+      <dl id="held" class="facts"></dl>
+      <noscript><p>This page needs JavaScript to show the moves. The data is at <a href="/ge/data/v1/anomalies.json">/ge/data/v1/anomalies.json</a>.</p></noscript>
+    </section>
+    <section id="definitions" aria-labelledby="def-h">
+      <h2 id="def-h">Definitions</h2>
+      <dl class="defs">
+        <dt id="def-a-move">Move</dt>
+        <dd>The hour's mid price against the item's median mid over the previous 7 days (168 hourly mids). The mid is the average of the hour's volume-weighted instant-buy and instant-sell prices, so both sides must have traded. Up or down is written out; it is never shown by colour alone.</dd>
+        <dt id="def-a-z">Robust z</dt>
+        <dd>How unusual the move is for this item: (mid minus median) divided by 1.4826 times the median absolute deviation of the 7-day mids. That is the median-based version of "standard deviations from normal", so one wild hour in the history cannot hide a move. A move needs at least 3 either way, and each side on its own history needs at least 1.5 the same way.</dd>
+        <dt id="def-a-persistence">Moving for</dt>
+        <dd>Hours in a row the mid moved at least 3 robust z the same way, ending at the latest alert, and the hour that run started (UTC). A move is listed only from its second hour. Earlier hours of the run may have been held back, or may be from before the 24 hours shown; the count looks back over the 8 days of prices the feed reads.</dd>
+        <dt id="def-a-alerts">Alert hours</dt>
+        <dd>The hours (UTC) in which the move passed every check below, on its own hour and on the hour before, shown from the start of the first to the end of the latest. One entry covers a run of alert hours in a row for one item, the same way. A held-back hour ends the run, and the next alert starts a new entry.</dd>
+        <dt id="def-a-volume">Volume</dt>
+        <dd>Items traded in the latest alert hour: instant buys (bought at the seller's price) and instant sells (sold at the buyer's price).</dd>
+        <dt id="def-a-grade">Data grade</dt>
+        <dd>The screener's grade of the prices behind the hour (<a href="/ge/#def-data_grade">defined on the trade ideas page</a>). Both checked hours must be grade A or B; a C is held back, and an hour with no grade is left out.</dd>
+        <dt id="def-a-evidence">Evidence</dt>
+        <dd>The figures behind the alert, in words: the move and its robust z, each side on its own history, the run length, the volumes, how many of the hour's twelve 5-minute buckets each side traded in, minutes from each side's last trade to the hour's end, the history length and the Data grade.</dd>
+        <dt id="def-r-outage">Outage in the feed</dt>
+        <dd>The hour had a 5-minute bucket with far fewer items than usual (the pipeline's outage rule), or fewer than 12 buckets recorded for the whole market.</dd>
+        <dt id="def-r-grade_c">Data grade C</dt>
+        <dd>The screener withheld the hour's prices as unsound.</dd>
+        <dt id="def-r-single_trade">One trade on a side</dt>
+        <dd>A side traded in only one 5-minute bucket, or only one item changed hands on it.</dd>
+        <dt id="def-r-stale_side">A side stopped trading</dt>
+        <dd>A side's last trade ended more than 30 minutes before the hour's end.</dd>
+        <dt id="def-r-one_bucket_spike">One 5-minute spike</dt>
+        <dd>Without each side's single most extreme 5-minute bucket, the move is no longer 3 robust z.</dd>
+        <dt id="def-r-one_sided">Only one side moved</dt>
+        <dd>One side, on its own 7-day history, moved less than 1.5 robust z the same way.</dd>
+        <dt id="def-r-no_history">Too little history</dt>
+        <dd>Fewer than 72 hourly mids in the 7 days, or a history so flat that no robust z can be worked out.</dd>
+      </dl>
+      <p class="note">Detector anomaly-v1. These are price moves in the game's market, not advice: a move can reverse at any time. <a href="https://github.com/sKoih-pond/osrs-ge-market-intel/blob/main/docs/evidence/anomaly_v1.md">How the detector was built and tested</a>.</p>
+    </section>
+  </main>
+  <footer class="site">
+    <p id="attribution">Prices: OSRS Wiki real-time prices API (RuneLite data before 30 September 2026, Jagex data after), licensed <a href="https://creativecommons.org/licenses/by-nc-sa/3.0/">CC BY-NC-SA 3.0</a>. Old School RuneScape is a trademark of Jagex Ltd; this non-commercial project is not affiliated with Jagex.</p>
+    <p><a href="https://github.com/sKoih-pond/osrs-ge-market-intel">Source code and decision records</a> · <a href="/ge/data/v1/anomalies.json">Data (v1 contract)</a></p>
+  </footer>
+</body>
+</html>

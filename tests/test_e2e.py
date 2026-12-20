@@ -159,3 +159,34 @@ def test_the_paper_record_page_data_ships_with_the_site(run):
     assert doc["available"] is True and doc["totals"] is None and doc["days"] == []
     assert (data / "schema" / "paper.schema.json").exists()
     assert (run["dist"] / "ge" / "methodology" / "index.html").exists()
+
+
+def test_the_anomaly_feed_ships_with_the_site(run):
+    data = run["dist"] / "ge" / "data" / "v1"
+    doc = json.loads((data / "anomalies.json").read_text())
+    publish.validate("anomalies", doc)
+    # The fixture lake holds one day of prices, short of the 72 hours a move needs, so the
+    # feed is live and empty.
+    assert doc["available"] is True and doc["episodes"] == []
+    assert doc["data_as_of"] == "2026-10-19T22:00:00Z"
+    assert (data / "schema" / "anomalies.schema.json").exists()
+    assert (run["dist"] / "ge" / "anomalies" / "index.html").exists()
+    rows = run["ctx"].lake.read(TASK_RUNS).to_pylist()
+    detail = json.loads(next(r["detail"] for r in rows if r["task"] == "publish"))
+    assert detail["anomaly_feed"] == "published" and detail["anomaly_feed_seconds"] >= 0
+
+
+def test_a_failing_anomaly_feed_never_stops_the_hour(run, monkeypatch, tmp_path):
+    from ge_intel import anomaly_feed
+
+    def boom(*args):
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(anomaly_feed, "compute", boom)
+    monkeypatch.setenv("GE_DIST_DIR", str(tmp_path / "dist"))
+    out = publish.publish(make_context(run["root"]), FIXTURE_END - timedelta(hours=1), FIXTURE_END)
+    assert out["status"] == "built" and out["anomaly_feed"] == "failed"
+    data = tmp_path / "dist" / "ge" / "data" / "v1"
+    publish.validate("snapshot", json.loads((data / "snapshot.json").read_text()))
+    doc = json.loads((data / "anomalies.json").read_text())
+    assert doc["available"] is False and doc["unavailable_reason"] == "failed"
