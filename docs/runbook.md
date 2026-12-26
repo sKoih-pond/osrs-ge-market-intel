@@ -122,16 +122,7 @@ On a laptop instead: the same commands from the repository root, `history pull` 
 
 ## Running locally
 
-```bash
-.venv/bin/uv sync --locked --extra dev
-.venv/bin/uv run pytest
-```
-
-A local run against a local lake, no credentials needed (writes to `data/lake`, builds `site/dist`):
-
-```bash
-GE_LAKE_ROOT=data/lake .venv/bin/uv run ge-intel hourly --skip-guard
-```
+Setup, lint, tests and a whole run against a local lake, no credentials needed: the README's "Development" section. On the laptop, `uv` is `.venv/bin/uv`, in the project's virtual environment.
 
 Against the real lake, read the R2 key and secret from the Keychain into the command's environment (never into a file), set `CLOUDFLARE_ACCOUNT_ID`, and use `ge-intel run <task> --start ... --end ...`. `ge-intel hourly` against R2 requires the analytics token, which lives only in GitHub; check usage first through the Cloudflare dashboard when running tasks by hand.
 
