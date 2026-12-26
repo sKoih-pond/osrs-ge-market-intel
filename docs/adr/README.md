@@ -21,7 +21,7 @@ Status values: **Accepted**, **Accepted, pending spike** (holds unless the named
 | [0013](0013-data-publication-licensing.md) | Data publication and licensing | Accepted, amended by 0015 |
 | [0014](0014-repository-ci-secrets.md) | Repository, CI, secrets and code licence (MIT) | Accepted, amended by 0016 and 0021 |
 | [0015](0015-r2-free-tier-by-construction.md) | R2 stays inside the free tier by construction | Accepted, amended by 0016; 0019 sets retention and checkpoint cadence; 0020 moves backfill raw responses to R2 |
-| [0016](0016-m1-live-screener-implementation.md) | M1 live screener: implementation decisions | Accepted, amended by 0018 (gap-fill window); 0019 sets mart retention |
+| [0016](0016-m1-live-screener-implementation.md) | M1 live screener: implementation decisions | Accepted, amended by 0018 (gap-fill window); 0019 sets mart retention; 0021 changes decision 17's deploy command |
 | [0017](0017-clock-cloudflare-cron-dispatch.md) | The hourly clock is a Cloudflare Cron Trigger, not GitHub's scheduler | Accepted (deployed) |
 | [0018](0018-history-tables-and-bounded-gap-fill.md) | History has its own tables and writer; the live gap-fill looks back 7 days at most | Accepted 21 October 2026 (PR #10); amended by 0020 (runs on a GitHub runner) |
 | [0019](0019-live-table-retention.md) | Live tables keep ideas for ever and the rest for 30 days; closed months in zstd; fewer checkpoints | Accepted 24 October 2026 (all four rules on); C2's destination set by 0020 |

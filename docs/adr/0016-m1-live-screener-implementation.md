@@ -6,6 +6,8 @@
 
 > **A repeat run still commits (2026-12-25):** decision 3's "no R2 writes" does not hold. Decision 2's "writes nothing when every task was already complete" never applies to the hourly run, because of that decision's own exception: `ingest_5m` has no completeness skip. So a second run for the same hour logs at least `ingest_5m`'s row and its own `hourly` row, in one `ops/task_runs` commit. Measured on 20 December 2026: the 23:06 UTC run did the hour ending 23:00, and the runs at 23:25:59 and 23:26:40 still each wrote an `hourly` row. The next run's cost guard read each one's window from that row. The second window, read at 00:07 on 21 December, covers both runs: 30 Class A and 526 Class B operations. A process whose tasks all skip as complete still writes nothing, for example `ge-intel hourly --only` without `ingest_5m` on a complete hour.
 
+> **Decision 17's deploy command (2026-12-25):** the hourly publish no longer runs `wrangler deploy`. It runs `wrangler versions upload`, then `wrangler versions deploy <version id>@100 --yes` (ADR-0021, accepted 2026-12-02, PR #28). The decision holds: `publish` records `success` only once that deploy returns.
+
 ## Context
 
 M1 turns the M0 decisions into a running pipeline: hourly ingestion of `/5m`, `/latest` and `/mapping` into Delta tables on R2, one dbt-duckdb mart, a published v1 data contract, an assets-only Worker at `kohstack.tech/ge/`, a watchdog and an hourly GitHub Actions workflow. Building it forced choices the earlier ADRs left open. This record collects them so each can be challenged on its own.
