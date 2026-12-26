@@ -30,17 +30,10 @@ from ge_intel import history
 from ge_intel.lake import Lake
 from ge_intel.maintain import active_files
 
-COLUMNS = (
-    "bucket_start",
-    "bucket_month",
-    "item_id",
-    "avg_high_price",
-    "high_volume",
-    "avg_low_price",
-    "low_volume",
-    "regime_id",
-    "source",
-)
+# The DuckDB build's columns. The checks below name every column, so one that either build
+# drops still fails loudly, and one the DuckDB build adds fails the PySpark build's view until it
+# has it too.
+COLUMNS = tuple(history.PRICES_1H_SCHEMA.names)
 
 
 def connect(tmp: Path | None = None) -> duckdb.DuckDBPyConnection:
