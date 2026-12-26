@@ -37,7 +37,7 @@ Repository settings the workflows read: secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_A
 
 ## The watchdog opened an issue
 
-- **Data is stale:** look at the latest `hourly` runs. If they are failing, see above. If they are not running at all, check the schedule (next item) and the Actions status page.
+- **Data is stale:** look at the latest `hourly` runs. If there are no `workflow_dispatch` runs at `:06` and `:26`, only a few late `schedule` runs (some failing with `missed_hour`), `ge-clock` has stopped: check its logs and its token (see "ge-clock: setting up and rotating its token"). If they are failing, see above. If they are not running at all, check the schedule (next item) and the Actions status page.
 - **Schedule disabled (`disabled_inactivity` or `disabled_manually`):** GitHub switches scheduled workflows off after 60 days without repository activity. Re-enable `hourly` (and `watchdog`) in the Actions tab, workflow page, Enable workflow. A commit to `main` resets the 60-day clock.
 - The issue closes itself once data is fresh and the schedule is active.
 
@@ -56,7 +56,7 @@ Seen on 20 October 2026: after `hourly.yml` and `watchdog.yml` first landed on `
 3. Run the `deploy-clock` workflow (Actions tab). It deploys `ge-clock` and pipes the secret into the Worker, so the value never appears in a log. Cron Triggers need the account's `workers.dev` subdomain to exist (`kohstack.workers.dev`, created 20 October); if Cloudflare answers error 10063, it has been deleted. Neither Worker is served on it: both keep `workers_dev` and preview URLs off.
 4. Check: within 20 minutes an `hourly` run with event `workflow_dispatch` appears at `:06` or `:26`. In the Cloudflare dashboard, Workers & Pages, `ge-clock`, Logs, each tick logs `dispatched`.
 
-To replace it (on any suspicion of exposure, or if it is revoked): create a new token with the same settings, replace the repository secret, re-run `deploy-clock`, then delete the old token on GitHub. A revoked token stops both workflows and no watchdog issue opens; the page's staleness warning is the signal (ADR-0017).
+To replace it (on any suspicion of exposure, or if it is revoked): create a new token with the same settings, replace the repository secret, re-run `deploy-clock`, then delete the old token on GitHub. A revoked token stops only `ge-clock`'s dispatches: GitHub's own schedules still start `hourly` and `watchdog` a few times a day, at late, irregular times. So the page's staleness warning is not the only signal. A scheduled `hourly` run that ends within 20 minutes of the close of the hour it works on fails with `missed_hour` if the hour before never went live, even when it has published its own hour. The watchdog issue can open hours late. It can also close, then open again as a new issue, as scheduled runs refresh the data (ADR-0017 note of 25 December 2026).
 
 ## Pausing the pipeline
 
