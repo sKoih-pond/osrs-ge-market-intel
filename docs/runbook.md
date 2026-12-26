@@ -49,7 +49,7 @@ Seen on 20 October 2026: after `hourly.yml` and `watchdog.yml` first landed on `
 
 1. Keep the data fresh by hand meanwhile: Actions tab, `hourly`, Run workflow (each run catches up every missed bucket).
 2. Make GitHub register the schedule again by changing the `cron:` line itself (a different minute is enough) in a pull request and merging it. Changes elsewhere in the repository do not re-register it.
-3. That did not help on 20 October, so the clock is now `ge-clock` (ADR-0017); the GitHub schedules stay as a second clock.
+3. On 20 October no `schedule` event came in the two hours after that change, so the clock is now `ge-clock` (ADR-0017). `hourly`'s first `schedule` run came 5.6 hours after the change, and since then GitHub has fired only a few a day, at irregular, late times. The GitHub schedules stay as a second clock.
 
 ## ge-clock: setting up and rotating its token
 

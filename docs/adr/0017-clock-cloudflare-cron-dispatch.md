@@ -4,6 +4,8 @@
 - **Date:** 2026-10-20
 - **Decided by:** Sylvester (fall back to a Cloudflare cron trigger if re-registering the GitHub schedule failed); amends ADR-0001
 
+> **GitHub's schedule fires after all, late (2026-12-25):** the first `schedule` run of `hourly` came at 11:55:56 UTC on 20 October, 5.6 hours after the cron lines changed (PR #6) and about an hour before this clock was merged. By 24 December GitHub had started 223 `hourly` runs this way, about 3 or 4 a day at irregular, late times: 15 of the latest 200 (20 to 24 December), against 185 dispatched by `ge-clock`. The decision holds and the overlap is harmless, but a second run in the same hour is not empty: `ingest_5m` never skips as complete (ADR-0016, decision 2), so the run still commits its run-log rows.
+
 ## Context
 
 ADR-0001 made GitHub Actions scheduled workflows the Phase B clock. After `hourly.yml` and `watchdog.yml` reached `main` on 20 October 2026 (02:20 UTC), GitHub fired **no `schedule` event for either workflow**: none in the first four hours, and none in the two hours after the cron lines were changed to make GitHub register the schedule again (sKoih-pond/osrs-ge-market-intel#6). GitHub reported no incident; the repository is public, Actions is enabled, `main` is the default branch, both workflows are `active`, and manual `workflow_dispatch` runs work every time. The repository was created the evening before, which may be why; GitHub does not say.
