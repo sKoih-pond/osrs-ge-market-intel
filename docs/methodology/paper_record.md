@@ -73,7 +73,7 @@ Once a sent sheet's 24 hours have passed, `ge-intel paper backtest` replays each
 
 **Trade the sheet within the hour, at its prices.** On the tuning weeks (2 to 25 November), acting an hour late cost `picks-v1` 6% of its paper result, and an hour late with both prices one coin lower cost 17%. On the holdout weeks (27 November to 10 December) the costs were 13% and 20%. The coin matters most on cheap items: under 100 GP, late and a coin lower kept only three quarters of the result, because one coin is 1 to 2% of the price.
 
-`picks-v2` was tuned on the paper record and checked once on weeks it had not seen (`docs/evidence/picks_tuning.md`). Changes that only help under the 10% queue share, and lose under the generous reading, wait for the manual-trade log to say which reading is closer to the game.
+`picks-v2` was tuned on the paper record and checked once on the holdout weeks (`docs/evidence/picks_tuning.md`). A second out-of-sample look, on 12 to 17 December, did not confirm it: it trailed `picks-v1` and missed three of the five criteria, with one hour deciding the `paper-v1` result (`docs/evidence/out_of_sample_1217.md`). Nothing there is a reason to roll back to `picks-v1`, so it stays. Changes that only help under the 10% queue share, and lose under the generous reading, wait for the manual-trade log to say which reading is closer to the game.
 
 ## Known biases
 
