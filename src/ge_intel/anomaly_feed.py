@@ -350,8 +350,9 @@ def _answer(conn, fn, *args) -> None:
 
 def run_limited(seconds: float, fn, *args):
     """`fn(*args)` in a new process, stopped after `seconds` (TimeoutError); a fault in it comes
-    back as a RuntimeError with its repr. Spawned, never forked: the run's own process holds
-    delta-rs's threads. (The same pattern as PR #48's shadow task.)"""
+    back as a RuntimeError with its repr. A thread could not be stopped, and one left inside
+    delta-rs when the run exits can abort the interpreter, and the exit code with it. Spawned,
+    never forked: the run's own process holds delta-rs's threads."""
     stop = time.monotonic() + seconds  # the limit covers starting the child too
     mp = multiprocessing.get_context("spawn")
     receive, send = mp.Pipe(duplex=False)
