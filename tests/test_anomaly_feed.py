@@ -445,3 +445,29 @@ def test_the_read_covers_the_history_the_scan_needs(tmp_path):
     got = anomaly_feed.read_prices(lake, END).column("bucket_start").to_pylist()
     assert min(got) == END - anomaly_feed.READ_WINDOW and max(got) == END - FIVE_MIN
     assert anomaly_feed.READ_WINDOW == timedelta(hours=193)
+
+
+def test_the_page_states_the_detectors_own_figures():
+    # The page's definitions are static text, so they read without JavaScript and while the
+    # feed is unavailable; each restates a figure of the detector, so a retune that misses the
+    # page fails here.
+    text = (publish.ROOT / "site/src/ge/anomalies/index.html").read_text()
+    z, side = f"{anomaly.Z_MIN:g}", f"{anomaly.OTHER_SIDE_Z_MIN:g}"
+    for words in (
+        f"Detector {anomaly.VERSION}.",
+        f"from the last {anomaly_feed.FEED_HOURS} hours",
+        f"previous {anomaly.HISTORY_HOURS // 24} days ({anomaly.HISTORY_HOURS} hourly mids)",
+        f"divided by {anomaly.MAD_SCALE} times",
+        f"at least {z} either way",
+        f"needs at least {side} the same way",
+        f"moved at least {z} robust z the same way",
+        f"the {anomaly_feed.READ_WINDOW.days} days of prices the feed reads",
+        f"more than {anomaly.STALE_MINUTES} minutes",
+        f"the move is no longer {z} robust z",
+        f"less than {side} robust z",
+        f"Fewer than {anomaly.MIN_HISTORY_HOURS} hourly mids",
+    ):
+        assert words in text, words
+    assert anomaly.PERSIST_HOURS == 2 and "at least two hours" in text
+    assert "recorded_buckets < 12" in dict(anomaly.RULES)["outage"]
+    assert "fewer than 12 buckets recorded" in text
