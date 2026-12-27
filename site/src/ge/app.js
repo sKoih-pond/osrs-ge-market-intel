@@ -87,7 +87,7 @@ function fact(dl, term, value, defId) {
 function execution(idea, meta) {
   if (!meta) return null; // a snapshot from before contract 1.1.0
   const link = (text, label, cls) =>
-    el("a", { href: "#def-execution_grade", class: `badge exec ${cls}`, "aria-label": label }, text);
+    el("a", { href: "#def-execution_grade", class: `badge ${cls}`, "aria-label": label }, text);
   if (!meta.available) {
     return el("p", { class: "grade" }, link("Execution ?", "Execution grade unavailable", "grade-none"), " Unavailable this hour.");
   }
