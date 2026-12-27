@@ -264,8 +264,7 @@ def hourly(
     finally:
         if deferred:
             log("tasks_deferred", tasks=deferred, reason="run time budget")
-        worked = [r for r in rows if r["status"] != "complete"]
-        if worked:
+        if rows:
             rows.append(
                 {
                     "run_id": ctx.run_id,
