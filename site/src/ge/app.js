@@ -199,8 +199,9 @@ async function statusPage() {
     fact(last, "Newest data", utc(status.data_as_of));
     const f = status.freshness_30d;
     const k = status.completeness_30d;
+    const o = status.objective; // required in the status contract: the label follows the published objective
     const totals = document.getElementById("totals");
-    fact(totals, "Hours published within 45 minutes", `${share(f.share_on_time)} (${gp.format(f.hours_on_time)} of ${gp.format(f.hours_expected)} hours; target 95%)`);
+    fact(totals, `Hours published within ${o.on_time_minutes} minutes`, `${share(f.share_on_time)} (${gp.format(f.hours_on_time)} of ${gp.format(f.hours_expected)} hours; target ${whole(o.on_time_share_target)})`);
     fact(totals, "Buckets recorded", `${share(k.share_present)} (${gp.format(k.buckets_present)} of ${gp.format(k.buckets_expected)})`);
     fact(totals, "Outage buckets", gp.format(k.outage_buckets));
     const body = document.querySelector("#days tbody");
