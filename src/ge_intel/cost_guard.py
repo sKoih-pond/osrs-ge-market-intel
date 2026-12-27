@@ -116,15 +116,16 @@ def evaluate(usage: Usage) -> Verdict:
     ):
         if used >= free * HALT_FRACTION:
             reasons.append(f"{name} at {used:,} of {free:,} free ({used / free:.0%})")
+    gb = usage.storage_bytes / 1e9
     if not usage.storage_read:  # fail closed, as on any unreadable figure (ADR-0015)
         reasons.append(
             f"no R2 storage reading for {PROJECT_BUCKET} in the last {STORAGE_LOOKBACK.days} days: "
             "storage unknown"
         )
     elif usage.storage_bytes >= STORAGE_HALT_BYTES:
-        reasons.append(f"storage at {usage.storage_bytes / 1e9:.2f} GB (halt at 6 GB)")
+        reasons.append(f"storage at {gb:.2f} GB (halt at {STORAGE_HALT_BYTES / 1e9:g} GB)")
     elif usage.storage_bytes >= STORAGE_WARN_BYTES:
-        warnings.append(f"storage at {usage.storage_bytes / 1e9:.2f} GB (warning from 4 GB)")
+        warnings.append(f"storage at {gb:.2f} GB (warning from {STORAGE_WARN_BYTES / 1e9:g} GB)")
 
     start = month_start(usage.as_of)
     elapsed_h = (usage.as_of - start) / timedelta(hours=1)
@@ -196,7 +197,8 @@ def check_previous_run(
     warnings: list[str] = []
     if usage.as_of - previous.finished_at < SETTLE:
         warnings.append(
-            f"previous run {previous.run_id} ended under 6 minutes ago; counts may be low"
+            f"previous run {previous.run_id} ended under {SETTLE // timedelta(minutes=1)} "
+            "minutes ago; counts may be low"
         )
     over = []
     if a > caps.max_class_a:
@@ -315,7 +317,7 @@ def fetch_usage(
     now: datetime | None = None,
     post_json: Callable[[str, dict, dict], dict] = _post_json,
     previous: PreviousRun | None = None,
-    bucket: str = "ge-intel-lake",
+    bucket: str = PROJECT_BUCKET,
 ) -> Usage:
     """Month-to-date usage plus the previous run's window, in one query (one per run)."""
     now = now or datetime.now(UTC)
