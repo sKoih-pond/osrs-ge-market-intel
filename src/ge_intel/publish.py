@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -254,7 +254,11 @@ def status_document(ctx: Context, end: datetime, generated_at: datetime, manifes
         "generated_at": iso(generated_at),
         "data_as_of": iso(end),
         "stale_after_minutes": STALE_AFTER_MINUTES,
-        "objective": {"on_time_minutes": 45, "on_time_share_target": 0.95},
+        # The deadline the freshness figures count against (ops.ON_TIME), so the two cannot drift.
+        "objective": {
+            "on_time_minutes": ops.ON_TIME // timedelta(minutes=1),
+            "on_time_share_target": 0.95,
+        },
         "last_successful_run": ops.describe(ops.last_run(runs, "hourly")),
         **figures,
         "attribution": ATTRIBUTION,
