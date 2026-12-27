@@ -4,6 +4,8 @@
 - **Date:** 2026-10-21
 - **Decided by:** Sylvester chose a free cloud host over the laptop ("I'd like to keep space on my MacBook", 21 October 2026); design by the agent. Amends ADR-0015 (layer 2's rule on backfill raw responses), ADR-0018 (decision 4 and its laptop context) and ADR-0019 (where option C2 would move data); each carries a note.
 
+> **First-download hash recording removed (2026-12-25):** every pin has carried a SHA-256 since PR #12 (23 October 2026), so a first download has nothing left to record. The step that printed recorded hashes to the run summary (decision 2, last paragraph) is removed with the code that recorded them, and a pins file with a hash missing is now refused when it loads. A version 2 of the dump would be a new source with its own pins (`docs/plans/M2.md`, "Pin per file"); the recording code can be restored from the commit before the one that removed it.
+
 ## Context
 
 The M2 plan ran the history job on the laptop: about 9 GB at the peak of a run (the Kaggle dump 4.8 GB, the local `history/` lake about 2 GB, DuckDB's spill up to 2 GB) and, for good, the raw Wiki responses the job fetched. ADR-0019's option C2 would later have moved 5-minute months older than a year to local disk too, about 1.9 GB a year.
