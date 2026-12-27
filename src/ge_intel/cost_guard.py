@@ -31,7 +31,6 @@ from datetime import UTC, datetime, timedelta
 # Free allowance per month (R2 pricing page, read 2026-10-20). Standard storage class only.
 FREE_CLASS_A = 1_000_000
 FREE_CLASS_B = 10_000_000
-FREE_STORAGE_BYTES = 10 * 10**9
 
 HALT_FRACTION = 0.5
 STORAGE_HALT_BYTES = 6 * 10**9
@@ -47,26 +46,6 @@ STORAGE_MAX_WINDOW = timedelta(days=1)  # a bucket's figure: its highest reading
 WARN_PROJECTED_FRACTION = 0.5
 PROJECTION_MIN_HOURS = 72
 
-CLASS_A_OPS = frozenset(
-    {
-        "ListBuckets",
-        "PutBucket",
-        "ListObjects",
-        "ListObjectsV2",
-        "PutObject",
-        "CopyObject",
-        "CompleteMultipartUpload",
-        "CreateMultipartUpload",
-        "LifecycleStorageTierTransition",
-        "ListMultipartUploads",
-        "UploadPart",
-        "UploadPartCopy",
-        "ListParts",
-        "PutBucketEncryption",
-        "PutBucketCors",
-        "PutBucketLifecycleConfiguration",
-    }
-)
 CLASS_B_OPS = frozenset(
     {
         "HeadBucket",
@@ -83,7 +62,8 @@ FREE_OPS = frozenset({"DeleteObject", "DeleteBucket", "AbortMultipartUpload"})
 
 
 def op_class(operation: str) -> str:
-    """'A', 'B' or 'free'. Unknown operations count as Class A, the scarcer allowance."""
+    """'A', 'B' or 'free'. Anything outside the two lists above counts as Class A, the
+    scarcer allowance: the operations ADR-0015's table lists as Class A, and any unknown one."""
     if operation in CLASS_B_OPS:
         return "B"
     if operation in FREE_OPS:
