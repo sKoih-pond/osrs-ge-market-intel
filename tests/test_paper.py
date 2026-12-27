@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pyarrow as pa
 import pytest
 
-from ge_intel import paper
+from ge_intel import paper, tax
 
 H = datetime(2026, 11, 10, 10, tzinfo=UTC)  # the idea's hour end
 PUBLISHED = H + timedelta(minutes=9, seconds=30)  # live at 10:09:30, so t0 = 10:10
@@ -196,6 +196,27 @@ def test_tax_follows_adr_0007_exemption_and_cap():
     ]
     r = run([idea(12, big, big + 6_000_000, 1)], capped)[(H, 12)]
     assert r["realised_gp"] == 1_000_000
+
+
+@pytest.mark.parametrize(
+    "hour", [e.starts_at + d for e in tax.TAX_ERAS for d in (-timedelta(hours=1), timedelta(0))]
+)
+def test_tax_is_tax_pys_rate_for_the_ideas_hour(hour):
+    # The last hour before each era and its first: a new era in tax.py moves only the hours from
+    # its start on, so a past hour keeps the score it was given.
+    t0 = hour + timedelta(minutes=10)
+    ideas, prices, want = [], [], {}
+    # The second item pays the 5M cap at 2% but not at 1%.
+    for item_id, buy, sell in ((14, 1_000, 1_100), (15, 300_000_000, 306_000_000)):
+        ideas.append(idea(item_id, buy, sell, 1, hour=hour))
+        prices += [
+            bucket(item_id, t0, low=buy, low_volume=10),
+            bucket(item_id, t0 + 5 * M, high=sell, high_volume=10),
+        ]
+        want[(hour, item_id)] = sell - tax.tax_per_item(sell, hour) - buy
+    live = ((hour, hour + timedelta(minutes=9, seconds=30)),)
+    got = run(ideas, prices, publishes=live, end=hour + timedelta(days=2))
+    assert {k: r["realised_gp"] for k, r in got.items()} == want
 
 
 # --- Execution grade -------------------------------------------------------------------------

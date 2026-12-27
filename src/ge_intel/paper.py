@@ -21,6 +21,7 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
+from ge_intel import tax
 from ge_intel.policies import CASUAL_V1, Policy
 from ge_intel.timegrid import iso, sql_ts
 
@@ -29,8 +30,6 @@ GRADE_VERSION = "exec-grade-v1"
 ACCURACY_VERSION = "accuracy-v1"
 PUBLISHED_RANK = 100  # the page lists the top 100 ideas
 UNPUBLISHED_START = timedelta(minutes=45)  # an hour that never went live: its AT4 deadline
-TAX_RATE_BP = 200  # ADR-0007, 2% since 29 May 2025; every scored idea is after that
-TAX_CAP = 5_000_000
 GRADE_DAYS = 14
 GRADE_MIN_FILLED = 30
 GRADE_A_CAPTURE = 0.30
@@ -43,9 +42,14 @@ def not_flippable_ids(path: Path = SEED) -> list[int]:
 
 
 def _tax(price: str, exempt: str) -> str:
-    return (
-        f"(case when {exempt} then 0 else least(({price} * {TAX_RATE_BP}) // 10000, {TAX_CAP}) end)"
-    )
+    # ADR-0007 from its one source, tax.py: the rate in force at the idea's hour (`snapshot_at`),
+    # as the mart's macro reads it (dbt_plugin.py). A new era leaves the hours before it unchanged.
+    rate = "0"
+    for era in tax.TAX_ERAS:  # oldest first; each later era wraps the earlier ones
+        since = f"timestamptz '{era.starts_at.isoformat()}'"
+        rate = f"case when snapshot_at >= {since} then {era.rate_bp} else {rate} end"
+    cap = tax.TAX_CAP_PER_ITEM
+    return f"(case when {exempt} then 0 else least(({price} * ({rate})) // 10000, {cap}) end)"
 
 
 def score_sql(policy: Policy, data_end: datetime) -> str:
