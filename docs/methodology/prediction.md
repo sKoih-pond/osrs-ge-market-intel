@@ -16,7 +16,7 @@ An idea makes money when its realised GP under `paper-v1` is above 0. A loss, a 
 1. **The item's record:** exactly the Execution grade's window. `n` is the item's ideas with `snapshot_at >= h - 14 days` and `horizon <= h`, not on the not-flippable list; `k` is those with realised GP above 0 (the grade's `wins`: an idea wins exactly when its realised GP is above 0). An item with no idea in the window has `n = k = 0`.
 2. **Its group:** the item's Execution grade at `h` (A, B, C, or unrated below 30 filled ideas) × one-coin (this idea's `sell_price - buy_price = 1`) or wider × members or free-to-play (this idea's `members`; unknown counts as free-to-play).
 3. **The group's rate** `m_g`: `sum k / sum n` over the records of every item whose idea **this hour** is in the same group. Every idea of the hour counts, not only the 100 published. When the group's records hold no idea (`sum n = 0`), the rate of every flippable item's record at `h` is used instead.
-4. **Shrinkage:** `p0 = (k + a × m_g) / (n + a)` with `a = 10`, chosen on the development weeks (`docs/research/probes/prediction_baseline.py` and `docs/evidence/prediction_baseline.md`, branch `research/prediction-baseline`).
+4. **Shrinkage:** `p0 = (k + a × m_g) / (n + a)` with `a = 10`, chosen on the development weeks (`docs/research/probes/prediction_baseline.py` and `docs/evidence/prediction_baseline.md`).
 5. **The map:** `p` is the value of the map block with the largest start (`lo`) at or below `p0`, or the first block's when `p0` is below every start, then clipped to [0.01, 0.99]. The map is a pool-adjacent-violators fit of `p0` to the outcome on the published ideas of the 21 days before the parameters' `fitted_through`.
 6. **The band:** `floor(10 × p)`, at most 9, as `"0.0-0.1"` to `"0.9-1.0"`. A band includes its lower edge: 0.5 is in `"0.5-0.6"`.
 
@@ -57,7 +57,7 @@ The card shows `p` as a whole percent with its band's evidence, for example "Cha
 
 ## Evidence
 
-Run once on test days the method had never seen, 12 to 17 December 2026 (UTC), on a sealed copy of the record (`docs/evidence/prediction_baseline.md`, branch `research/prediction-baseline`): 13,700 published ideas, Brier score 0.2237 against 0.2497 for always saying the calibration window's average hit rate, a Brier skill of 0.104. Every band with at least 200 published ideas had its mean `p` within 3 points of its observed rate (largest gap 2.97 points, band 0.1-0.2); the two thin bands, 0.0-0.1 (95 ideas) and 0.8-0.9 (48 ideas), missed by 10.4 and 13.3 points. So the display rule passed, and each card shows its band's own count and hit rate beside `p`.
+Run once on test days the method had never seen, 12 to 17 December 2026 (UTC), on a sealed copy of the record (`docs/evidence/prediction_baseline.md`): 13,700 published ideas, Brier score 0.2237 against 0.2497 for always saying the calibration window's average hit rate, a Brier skill of 0.104. Every band with at least 200 published ideas had its mean `p` within 3 points of its observed rate (largest gap 2.97 points, band 0.1-0.2); two of the four thin bands, 0.0-0.1 (95 ideas) and 0.8-0.9 (48 ideas), missed by 10.4 and 13.3 points. So the display rule passed, and each card shows its band's own count and hit rate beside `p`.
 
 - **Brier score:** the mean of `(p - y)^2`, `y` being 1 when the idea made money. Lower is better; 50% every time scores 0.25.
 - **Brier skill:** `1 - Brier / Brier of the reference`, the reference being the pooled hit rate of each week's calibration window. Above 0 beats the average.

@@ -2,7 +2,7 @@
 
 A zero-cost data platform that turns 5-minute Grand Exchange trade data into tax-aware trade ideas and anomaly alerts, and shows how far each one can be trusted.
 
-**Status (1 November 2026): M1 live, M2 in progress.** Since 20 October 2026 an hourly GitHub Actions pipeline, started by a Cloudflare cron trigger, has ingested the OSRS Wiki's 5-minute data into Delta tables on Cloudflare R2, built a tax-aware market snapshot with dbt and DuckDB, and published a validated data contract to [kohstack.tech/ge/](https://kohstack.tech/ge/). In M1's seven-day window, 21 to 27 October, all 168 hours were published within 45 minutes of the hour closing (target 95%); [the status page](https://kohstack.tech/ge/status/) shows the current figures. M2 has loaded the history: 68 months from the Kaggle dump, each spot-checked against the Wiki's `/1h` data, are in R2 as about 138 million hourly rows. The rest of M2, including a second source, the 30 September break profile, reconciliation and the completeness report, is planned (`docs/plans/M2.md`).
+**Status (27 December 2026): M1 live, M2's history loaded, v1 in progress (`docs/plans/v1.md`, section 1).** Since 20 October 2026 an hourly GitHub Actions pipeline, started by a Cloudflare cron trigger, has ingested the OSRS Wiki's 5-minute data into Delta tables on Cloudflare R2, built a tax-aware market snapshot with dbt and DuckDB, and published a validated data contract to [kohstack.tech/ge/](https://kohstack.tech/ge/). In M1's seven-day window, 21 to 27 October, all 168 hours were published within 45 minutes of the hour closing (target 95%); [the status page](https://kohstack.tech/ge/status/) shows the current figures. M2 has loaded the history: 68 months from the Kaggle dump, each spot-checked against the Wiki's `/1h` data, are in R2 as about 138 million hourly rows. The rest of M2, including a second source, the 30 September break profile, reconciliation and the completeness report, is planned (`docs/plans/M2.md`). Since 5 December the screener's cards show each idea's Execution grade, and [the paper record page](https://kohstack.tech/ge/methodology/) shows how every published idea except the Old school bond's would have done under the published policy, losing ideas included. Since 20 December the cards also show the chance of profit, and [the anomalies page](https://kohstack.tech/ge/anomalies/) lists unusual price moves.
 
 ## At a glance
 
@@ -32,7 +32,7 @@ Wiki API v2 ──> ingest (/5m gap-fill, /latest, /mapping) ──> R2: bronze 
                                                                │
                          dbt-duckdb market_snapshot (tax, feasible quantity, Data grade) ──> gold Delta table
                                                                │
-                  publish: snapshot.json + status.json, JSON Schema-validated ──> Worker static assets at /ge/
+        publish: snapshot, status, paper and anomalies, JSON Schema-validated ──> Worker static assets at /ge/
 ```
 
 ## Repository map
@@ -44,19 +44,20 @@ Wiki API v2 ──> ingest (/5m gap-fill, /latest, /mapping) ──> R2: bronze 
 | `docs/kickoff/` | Problem Brief, Delegation Plan, v1 Acceptance Tests |
 | `docs/adr/` | Architecture decision records |
 | `docs/spikes/` | Plans and results of the Delta-on-R2 and Worker spikes |
-| `docs/methodology/` | How the Data grade and the outage rule were derived from data |
-| `docs/plans/` | Milestone plans (M2: historical foundation) |
+| `docs/methodology/` | How the Data grade, the outage rule, the paper record and Execution grade, the chance of profit and the prospects sheet back-test are defined and derived |
+| `docs/plans/` | Plans: M2 (historical foundation) and v1 (from a live screener to a passing v1) |
 | `docs/runbook.md`, `docs/data_contract.md` | Operating the pipeline; the published v1 contract |
-| `src/ge_intel/` | Pipeline package: Wiki client, ingestion, lake, tasks and CLI, tax, cost guard, publish, watchdog |
-| `src/ge_intel/seeds/` | Regimes, the era-aware tax-exemption list and the items that are never ideas, read by Python and dbt |
+| `src/ge_intel/` | Pipeline package: Wiki client, ingestion, lake, tasks and CLI, tax, cost guard, publish, watchdog, table maintenance, the history job, the paper record, the anomaly feed and `casual-v2`'s shadow |
+| `src/ge_intel/seeds/` | Regimes, the era-aware tax-exemption list and the items that are never ideas, read by Python and dbt; the chance of profit's frozen parameters, read by Python |
 | `dbt/` | dbt-duckdb project: staging views over the Delta tables and the `market_snapshot` mart |
 | `contracts/v1/` | JSON Schemas for the published files |
-| `site/` | The page (`src/`) and the assets-only Worker config |
+| `site/` | The pages (`src/`) and the assets-only Worker config |
 | `clock/` | `ge-clock`, the Cloudflare Worker whose Cron Triggers start the hourly run (ADR-0017) |
-| `scripts/` | Fetching raw responses, building fixtures, the exemption seed and the grade derivation |
+| `scripts/` | Fetching raw responses, building fixtures, the exemption seed, the grade derivation and the chance of profit's parameters |
 | `engines/` | The batch engines, a project of their own: the PySpark rebuild of `history/prices_1h` and the DuckDB, Polars and PySpark benchmark |
 | `orchestration/` | The Airflow 3 history DAG and the harness that runs it on a GitHub runner |
 | `docs/evidence/` | What ran, with run IDs, results and screenshots |
+| `docs/registrations/` | Pre-registered tests (ADR-0010): the chance of profit, `casual-v2` and its shadow week |
 | `tests/` | Unit, contract (recorded payloads) and end-to-end tests |
 
 ## Development
