@@ -35,6 +35,10 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+function plural(count, word) {
+  return `${gp.format(count)} ${word}${count === 1 ? "" : "s"}`;
+}
+
 async function load(name) {
   const resp = await fetch(`${DATA}${name}.json`, { cache: "no-cache" });
   if (!resp.ok) throw new Error(`${name}.json: HTTP ${resp.status}`);
@@ -93,10 +97,9 @@ function execution(idea, meta) {
       ` No scored ideas for this item in the ${meta.window_days} days to ${utc(meta.graded_at)}.`);
   }
   const g = idea.execution_grade;
-  const n = (count, word) => `${gp.format(count)} ${word}${count === 1 ? "" : "s"}`;
   const kept = rec.share_kept_percent === null ? "nothing was promised" : `${rec.share_kept_percent}% of the promised net GP kept`;
   const record =
-    `${n(rec.ideas_scored, "idea")} scored in the ${meta.window_days} days to ${utc(meta.graded_at)}: ` +
+    `${plural(rec.ideas_scored, "idea")} scored in the ${meta.window_days} days to ${utc(meta.graded_at)}: ` +
     `${gp.format(rec.ideas_filled)} bought something, ${gp.format(rec.wins)} won, ${gp.format(rec.losses)} lost; ${kept}.`;
   if (!g) {
     return el("p", { class: "grade" }, link("Execution –", "Execution grade: not rated yet", "grade-none"),
@@ -387,15 +390,6 @@ const UNAVAILABLE = {
   failed: "it could not be worked out this hour",
 };
 
-function hours(n) {
-  return `${gp.format(n)} hour${n === 1 ? "" : "s"}`;
-}
-
-// Counts across items: one item in one hour is one item-hour.
-function itemHours(n) {
-  return `${gp.format(n)} item-hour${n === 1 ? "" : "s"}`;
-}
-
 function moveCard(e) {
   const up = e.direction === "up";
   const word = up ? "Up" : "Down";
@@ -404,12 +398,12 @@ function moveCard(e) {
   const pct = size < 0.05 ? "under 0.1%" : `${size.toFixed(1)}%`;
   const facts = el("dl", { class: "facts" });
   fact(facts, "Robust z", `${e.z > 0 ? "+" : ""}${e.z.toFixed(1)}`, "a-z");
-  fact(facts, "Moving for", `${hours(e.persistence_hours)}, since ${utc(e.moving_since)}`, "a-persistence");
+  fact(facts, "Moving for", `${plural(e.persistence_hours, "hour")}, since ${utc(e.moving_since)}`, "a-persistence");
   // From the first alert hour's start to the latest one's end; the end's date only if it differs.
   const from = new Date(e.first_alert_hour);
   const to = new Date(Date.parse(e.last_alert_hour) + 3600e3);
   const sameDay = from.toISOString().slice(0, 10) === to.toISOString().slice(0, 10);
-  const span = `${utc(from.toISOString())} to ${utc(to.toISOString(), !sameDay)} (${hours(e.alert_hours)})`;
+  const span = `${utc(from.toISOString())} to ${utc(to.toISOString(), !sameDay)} (${plural(e.alert_hours, "hour")})`;
   fact(facts, "Alert hours", span, "a-alerts");
   fact(facts, "Volume", el("span", {}, amount(e.high_volume, " bought, "), amount(e.low_volume, " sold")), "a-volume");
   const evidence = el("ul", { class: "evidence" }, ...e.evidence.map((t) => el("li", { text: t })));
@@ -473,8 +467,9 @@ async function anomaliesPage() {
   const ended = feed.episodes.filter((e) => !e.ongoing);
   const cut = c.episodes_listed < c.episodes;
   const listed = cut ? ` Only ${gp.format(c.episodes_listed)} are listed: moving now first, then the newest.` : "";
+  // Counts across items: one item in one hour is one item-hour.
   document.getElementById("now-note").textContent =
-    `${gp.format(c.episodes_ongoing)} moving in the newest hour, strongest first. ${gp.format(c.episodes)} in the last 24 hours (${itemHours(c.alert_hours)} of alerts).${listed}`;
+    `${gp.format(c.episodes_ongoing)} moving in the newest hour, strongest first. ${gp.format(c.episodes)} in the last 24 hours (${plural(c.alert_hours, "item-hour")} of alerts).${listed}`;
   now.replaceChildren(...ongoing.map(moveCard));
   if (!ongoing.length) now.replaceChildren(el("li", { text: "No item is moving unusually in the newest hour. Check back after the next update." }));
   earlier.replaceChildren(...ended.map(moveCard));
@@ -484,11 +479,11 @@ async function anomaliesPage() {
   } else if (cut) {
     earlier.append(el("li", { text: `${gp.format(c.episodes - c.episodes_listed)} older moves are not listed.` }));
   }
-  fact(held, "Held back in all", itemHours(c.held_back_hours));
+  fact(held, "Held back in all", plural(c.held_back_hours, "item-hour"));
   for (const code of feed.detector.reasons) {
-    fact(held, REASON_LABEL[code] || code, itemHours(c.held_back_by_reason[code]), `r-${code}`);
+    fact(held, REASON_LABEL[code] || code, plural(c.held_back_by_reason[code], "item-hour"), `r-${code}`);
   }
-  fact(held, "No Data grade", itemHours(c.grade_unknown_hours), "a-grade");
+  fact(held, "No Data grade", plural(c.grade_unknown_hours, "item-hour"), "a-grade");
 }
 
 const PAGE = document.body.dataset.page;
