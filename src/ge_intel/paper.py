@@ -307,7 +307,6 @@ def score(con: duckdb.DuckDBPyConnection, policy: Policy = CASUAL_V1, end: datet
 
 # --- Manual-trade check (kickoff decision 12): which live ideas to try in game ----------------
 
-PICKS_VERSION = "picks-v2"
 PICK_MIN_FILLED = 100  # a deep record, well past the grade's floor of 30
 PICK_MIN_WIN_SHARE = 0.9  # of filled ideas
 # picks-v2 (12 Dec 2026): the stack must be under 5% of the item's instant-buy volume in the 24
