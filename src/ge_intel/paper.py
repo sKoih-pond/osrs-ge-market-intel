@@ -798,21 +798,11 @@ def record_documents(
         cast(median(realised_gp) filter (where bought_qty > 0) as bigint) as median_filled_gp,
         round(100 * sum(realised_gp) / nullif(sum(promised_gp), 0), 1) as share_kept_percent
     """
-    totals = con.sql(f"select min(snapshot_at), max(snapshot_at), {figures} from pub").fetchone()
+    overall = con.sql(f"select min(snapshot_at), max(snapshot_at), {figures} from pub")
+    keys = overall.columns[2:]  # the figures' own names, as accuracy_figures reads them
+    totals = overall.fetchone()
     if not totals[2]:
         return summary, {}
-    keys = [
-        "ideas",
-        "filled",
-        "wins",
-        "losses",
-        "flat",
-        "no_fill",
-        "realised_gp",
-        "promised_gp",
-        "median_filled_gp",
-        "share_kept_percent",
-    ]
     summary["first_hour"], summary["last_hour"] = _iso(totals[0]), _iso(totals[1])
     summary["totals"] = dict(zip(keys, totals[2:], strict=True))
     weeks = con.sql(
