@@ -127,8 +127,6 @@ def write_manifest(lake, missing, outage) -> None:
 
 
 def by_item(table) -> dict[int, dict]:
-    if hasattr(table, "read_all"):
-        table = table.read_all()
     return {r["item_id"]: r for r in table.to_pylist()}
 
 
@@ -142,11 +140,11 @@ def marts(tmp_path_factory):
     with duckdb.connect(str(db)) as con:
         con.execute("SET TimeZone = 'UTC'")
         con.execute(tax_macro_sql())
-        out = {"edges": by_item(con.sql("select * from main.market_snapshot").arrow())}
+        out = {"edges": by_item(con.sql("select * from main.market_snapshot").to_arrow_table())}
         for name, (missing, outage) in MANIFESTS.items():
             if name != "edges":  # the staging views read the lake, so the rerun sees the change
                 write_manifest(lake, missing, outage)
-                out[name] = by_item(con.sql(mart).arrow())
+                out[name] = by_item(con.sql(mart).to_arrow_table())
     return out
 
 

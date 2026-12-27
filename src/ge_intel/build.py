@@ -154,9 +154,8 @@ def build_snapshot(ctx: Context, start: datetime, end: datetime) -> dict:
         with duckdb.connect(str(db_path), read_only=True) as con:
             con.execute("SET TimeZone = 'UTC'")
             # is_idea and idea_rank come from the mart, where dbt tests them.
-            table = con.sql("select * from main.market_snapshot order by item_id").arrow()
-    if hasattr(table, "read_all"):
-        table = table.read_all()
+            # A Table, read here while the connection and its temporary database still exist.
+            table = con.sql("select * from main.market_snapshot order by item_id").to_arrow_table()
     ctx.lake.write(
         SNAPSHOT,
         table,
