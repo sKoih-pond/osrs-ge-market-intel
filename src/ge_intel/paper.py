@@ -453,8 +453,6 @@ def built_idea_hours(run_rows: list[dict], oldest: datetime, newest: datetime) -
     """Hour ends in [oldest, newest] whose snapshot build succeeded with at least one idea, from
     the run log. An hour whose build row was lost (a run killed before it wrote its log) is
     found only by a backfill, which reads the mart itself."""
-    import json
-
     hours = set()
     for r in run_rows:
         if r["task"] != "build_snapshot" or r["status"] != "success":
