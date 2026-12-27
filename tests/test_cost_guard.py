@@ -72,11 +72,16 @@ def test_run_budget_refuses_before_crossing_the_cap():
     assert (budget.class_a, budget.class_b, budget.bytes_written) == (1, 1, 60)
 
 
-def test_default_run_caps_bound_a_month_below_halt_thresholds():
-    runs_per_month = 31 * 24
+def test_the_halt_leaves_room_for_a_day_of_capped_runs():
+    # ge-clock and GitHub's own schedule both start the two hourly slots (ADR-0017): up to 96
+    # runs a day. A month of capped runs no longer fits under the halt (ADR-0015 layer 4 counted
+    # 744 runs). The month-to-date halt bounds the month instead (layer 3): at the halt no run
+    # starts. A run can still start past the halt while the latest usage is not yet in the
+    # analytics. That lag is minutes (SETTLE), so room for a day of capped runs is a wide margin.
+    runs_per_day = 2 * 2 * 24  # two clocks, two slots an hour
     budget = cg.RunBudget()
-    assert budget.max_class_a * runs_per_month < cg.FREE_CLASS_A * cg.HALT_FRACTION
-    assert budget.max_class_b * runs_per_month < cg.FREE_CLASS_B * cg.HALT_FRACTION
+    assert budget.max_class_a * runs_per_day < cg.FREE_CLASS_A * (1 - cg.HALT_FRACTION)
+    assert budget.max_class_b * runs_per_day < cg.FREE_CLASS_B * (1 - cg.HALT_FRACTION)
 
 
 def _payload(ops, storage):
