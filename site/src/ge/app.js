@@ -15,6 +15,10 @@ function utc(iso, withDate = true) {
   return `${d.toLocaleString("en-AU", opts)} UTC`;
 }
 
+function utcDate(iso) {
+  return new Date(iso).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+}
+
 function ago(minutes) {
   if (minutes < 90) return `${Math.round(minutes)} minutes`;
   const hours = minutes / 60;
@@ -121,7 +125,7 @@ function chance(idea, meta) {
   else if (!c || !c.available) p.append(" not enough history yet.");
   else {
     const [lo, hi] = c.band.split("-").map(Number);
-    const to = new Date(meta.fitted_through).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+    const to = utcDate(meta.fitted_through);
     p.append(" ", el("strong", { text: whole(c.p_profit) }),
       `. Of ${gp.format(c.band_n)} published ideas it put at ${whole(lo)} to ${whole(hi)} in the ${meta.calibration_days} days to ${to}, ` +
       `${whole(c.band_hit_rate)} made money; ${tenth(c.band_p10_kept)}.`);
@@ -223,10 +227,6 @@ async function statusPage() {
 }
 
 // AT7: the paper record, from paper.json and one file per day (docs/methodology/paper_record.md).
-function weekOf(iso) {
-  return utc(iso).replace(/, 00:00 UTC$/, "");
-}
-
 // A percent field of the record, to one decimal place as paper.json rounds it, or the given words when null.
 function pct(x, none) {
   return x === null ? none : `${x.toFixed(1)}%`;
@@ -310,7 +310,7 @@ async function methodologyPage() {
         el(
           "tr",
           {},
-          el("th", { scope: "row", text: weekOf(w.week_start) }),
+          el("th", { scope: "row", text: utcDate(w.week_start) }),
           el("td", {}, amount(w.ideas)),
           el("td", {}, amount(w.filled)),
           el("td", {}, amount(w.wins)),
@@ -325,7 +325,7 @@ async function methodologyPage() {
     if (acc) {
       document.querySelector("#accuracy tbody").replaceChildren(
         accuracyRow("All weeks", acc.overall),
-        ...acc.weeks.slice().reverse().map((w) => accuracyRow(weekOf(w.week_start), w)),
+        ...acc.weeks.slice().reverse().map((w) => accuracyRow(utcDate(w.week_start), w)),
       );
     } else {
       document.getElementById("accuracy").closest(".scroll").hidden = true;
