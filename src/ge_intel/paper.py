@@ -282,7 +282,7 @@ def connect_cache(cache: Path) -> duckdb.DuckDBPyConnection:
 def connect_tables(
     ideas: pa.Table, prices: pa.Table, publishes: pa.Table
 ) -> duckdb.DuckDBPyConnection:
-    """A connection over in-memory inputs (tests, and the hourly task once it reads the lake)."""
+    """A connection over in-memory inputs: the hourly task's reads of the lake, and tests."""
     con = duckdb.connect()
     con.sql("set TimeZone = 'UTC'")
     for name, table in (("ideas", ideas), ("prices", prices), ("publishes", publishes)):
