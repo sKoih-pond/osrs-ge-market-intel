@@ -186,17 +186,8 @@ PICKS_MAX_AGE = timedelta(hours=2)  # the page's own staleness limit (AT3)
 def run_paper(step: str, cache: Path) -> int:
     """Local and read only: nothing here writes to the lake or publishes."""
     if step == "pull":
-        root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
-        options = None
-        if root.startswith("s3://"):
-            from ge_intel.lake import r2_storage_options
-
-            options = r2_storage_options(
-                os.environ["CLOUDFLARE_ACCOUNT_ID"],
-                os.environ["R2_ACCESS_KEY_ID"],
-                os.environ["R2_SECRET_ACCESS_KEY"],
-            )
-        tasks.log("paper", step=step, rows=paper.pull(cache, root, options))
+        lake = Lake.from_env(RunBudget())  # for its root and storage options; nothing is written
+        tasks.log("paper", step=step, rows=paper.pull(cache, lake.root, lake.storage_options))
         exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
         return 0
     needed = [f"{name.replace('/', '__')}.parquet" for name in paper.PULL]
@@ -248,17 +239,8 @@ def run_sheet_backtest(step: str, paths: list[Path]) -> int:
         return 4
     folder = paths[1]
     if step == "backtest-pull":  # the lake `paper pull` reads, the same way
-        root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
-        options = None
-        if root.startswith("s3://"):
-            from ge_intel.lake import r2_storage_options
-
-            options = r2_storage_options(
-                os.environ["CLOUDFLARE_ACCOUNT_ID"],
-                os.environ["R2_ACCESS_KEY_ID"],
-                os.environ["R2_SECRET_ACCESS_KEY"],
-            )
-        report = sheet_backtest.pull(plans, folder, root, options)
+        lake = Lake.from_env(RunBudget())
+        report = sheet_backtest.pull(plans, folder, lake.root, lake.storage_options)
         tasks.log("paper", step=step, report=report)
         exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
         return 0
