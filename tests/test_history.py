@@ -384,6 +384,14 @@ def test_plan_reports_a_full_run_without_running_it(h):
     assert h.client.transport.urls == []
 
 
+def test_plan_without_the_dump_reports_the_download_and_stops(h):
+    shutil.rmtree(h.dump)
+    report = history.plan(h)
+    assert report["download"]["files_to_download"] == 2
+    assert report["build"] == {"not_ready": "1 of 1 dump months not downloaded"}
+    assert set(report) == {"download", "build"} and h.client.transport.urls == []
+
+
 def test_two_bodies_for_one_bucket_stop_the_build(h):
     history.build(h)
     history.fill(h, limit=1)
