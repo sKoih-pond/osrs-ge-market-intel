@@ -55,8 +55,8 @@ READ_WINDOW = timedelta(hours=anomaly.HISTORY_HOURS + FEED_HOURS + 1)
 MAX_EPISODES = 100  # the strongest are listed; the counts cover every episode
 GRADED = ("A", "B")
 SWITCH = "GE_ANOMALY_FEED"  # "off" publishes the feed as unavailable: the kill switch
-# The reads and the scan, stopped after this long: measured at about 10 to 12 s in all on a
-# laptop over production's file layout. Never past the run's budget (tasks.RUN_BUDGET): the
+# The reads and the scan, stopped after this long; docs/runbook.md ("Unusual price moves (AT6)")
+# has the runner's times against it. Never past the run's budget (tasks.RUN_BUDGET): the
 # feed runs before the deploy, and the deploy needs the minutes the budget leaves before the
 # step's 12-minute timeout, or the hour itself is lost.
 LIMIT = timedelta(seconds=90)
