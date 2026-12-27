@@ -264,15 +264,9 @@ def status_document(ctx: Context, end: datetime, generated_at: datetime, manifes
 
 
 def paper_document(doc: dict, generated_at: datetime) -> dict:
-    """The paper record's contract envelope (`contracts/v1/paper*.schema.json`)."""
-    return {
-        "contract": "ge-intel/v1/paper",
-        "contract_version": PAPER_CONTRACT_VERSION,
-        "generated_at": iso(generated_at),
-        **doc,
-        "attribution": ATTRIBUTION,
-        "licence": LICENCE,
-    }
+    """The paper record's contract envelope (`contracts/v1/paper*.schema.json`): a day file's,
+    plus the generation time, so the two cannot drift."""
+    return paper_day_document({"generated_at": iso(generated_at), **doc})
 
 
 def paper_page(lake, end: datetime, generated_at: datetime) -> tuple[dict, dict[str, dict]]:
