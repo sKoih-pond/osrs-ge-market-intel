@@ -57,6 +57,14 @@ def _exemptions() -> tuple[tuple[int, date, date | None], ...]:
         )
 
 
+def exempt_items(day: date) -> frozenset[int]:
+    """The items exempt from tax on `day` (UTC), by era: the rule of the mart's `exempt` CTE
+    (`market_snapshot.sql`), read from the same seed."""
+    return frozenset(
+        i for i, start, end in _exemptions() if start <= day and (end is None or day < end)
+    )
+
+
 def is_exempt(item_id: int, offer_placed_at: datetime) -> bool:
     """Whether a sell offer for `item_id` placed at that time paid no tax.
 
@@ -64,11 +72,7 @@ def is_exempt(item_id: int, offer_placed_at: datetime) -> bool:
     """
     if offer_placed_at.tzinfo is None:
         raise ValueError("offer_placed_at must be timezone-aware (UTC)")
-    day = offer_placed_at.astimezone(UTC).date()
-    return any(
-        i == item_id and start <= day and (end is None or day < end)
-        for i, start, end in _exemptions()
-    )
+    return item_id in exempt_items(offer_placed_at.astimezone(UTC).date())
 
 
 def item_tax_per_item(item_id: int, price: int, offer_placed_at: datetime) -> int:

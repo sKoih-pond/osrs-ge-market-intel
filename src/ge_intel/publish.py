@@ -25,7 +25,7 @@ from ge_intel import anomaly_feed, ops, paper, tax
 from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import BUCKETS, Context
 from ge_intel.policies import CASUAL_V1, DATA_GRADE_V2
-from ge_intel.reference import SEEDS
+from ge_intel.reference import exempt_items
 from ge_intel.timegrid import iso
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,7 +117,7 @@ def snapshot_document(
     predicted = predictions is not None and params is not None
     ideas = sorted((r for r in rows if r["is_idea"]), key=lambda r: r["idea_rank"])
     grades = [r["data_grade"] for r in rows]
-    exempt_count = sum(1 for _ in (SEEDS / "tax_exemptions.csv").open()) - 1
+    exempt_count = len(exempt_items(end.date()))  # the era in force, as the mart's exempt CTE
     era_rate = tax.tax_rate_bp(end)
     return {
         "contract": "ge-intel/v1/snapshot",
