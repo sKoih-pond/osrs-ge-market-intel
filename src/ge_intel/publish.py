@@ -309,33 +309,24 @@ def build_dist(
     snapshot: dict,
     status: dict,
     dist: Path,
-    record: dict | None = None,
-    days: dict[str, dict] | None = None,
-    anomalies: dict | None = None,
+    record: dict,
+    days: dict[str, dict],
+    anomalies: dict,
 ) -> Path:
     if dist.exists():
         shutil.rmtree(dist)
     shutil.copytree(SITE / "src", dist)
     data = dist / "ge" / "data" / "v1"
     (data / "schema").mkdir(parents=True)
-    docs = [("snapshot", snapshot), ("status", status)]
-    if record is not None:
-        docs.append(("paper", record))
-        for name in ("paper", "paper_day"):
-            shutil.copy(CONTRACTS / f"{name}.schema.json", data / "schema" / f"{name}.schema.json")
-    if anomalies is not None:
-        docs.append(("anomalies", anomalies))
-        shutil.copy(CONTRACTS / "anomalies.schema.json", data / "schema" / "anomalies.schema.json")
-    for name, doc in docs:
-        (data / f"{name}.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")
-        if name in ("snapshot", "status"):
-            shutil.copy(CONTRACTS / f"{name}.schema.json", data / "schema" / f"{name}.schema.json")
-    if days:
-        (data / "paper").mkdir()
-        for day, doc in days.items():
-            (data / "paper" / f"{day}.json").write_text(
-                json.dumps(doc, separators=(",", ":")) + "\n"
-            )
+    # Every schema ships with the data (docs/data_contract.md); a new one needs no edit here.
+    for schema in CONTRACTS.glob("*.schema.json"):
+        shutil.copy(schema, data / "schema")
+    docs = {"snapshot": snapshot, "status": status, "paper": record, "anomalies": anomalies}
+    docs |= {f"paper/{day}": doc for day, doc in days.items()}
+    for name, doc in docs.items():
+        path = data / f"{name}.json"
+        path.parent.mkdir(exist_ok=True)  # paper/ for the day files
+        path.write_text(json.dumps(doc, separators=(",", ":")) + "\n")
     return dist
 
 
