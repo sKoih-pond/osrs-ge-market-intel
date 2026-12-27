@@ -346,9 +346,7 @@ async function methodologyPage() {
       hourSel.disabled = true;
       messageRow(body, `Loading ${date}…`);
       try {
-        const resp = await fetch(`${DATA}paper/${date}.json`, { cache: "no-cache" });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const doc = await resp.json();
+        const doc = await load(`paper/${date}`);
         if (wanted !== date) return;
         day = doc;
         const hours = [...new Set(day.ideas.map((i) => i.snapshot_at))];
