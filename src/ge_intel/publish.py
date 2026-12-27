@@ -239,11 +239,9 @@ def read_manifest(ctx: Context):
     return ctx.lake.read(BUCKETS, columns=["bucket_start", "status"])
 
 
-def status_document(ctx: Context, end: datetime, generated_at: datetime, manifest=None) -> dict:
-    """`manifest`: the bucket manifest when the caller has read it (read here otherwise)."""
+def status_document(ctx: Context, end: datetime, generated_at: datetime, manifest) -> dict:
+    """`manifest`: the bucket manifest `publish` read once (None before the table exists)."""
     runs = ops.runs(ctx.lake, ctx.cache)
-    if manifest is None:
-        manifest = read_manifest(ctx)
     figures = ops.status_figures(
         manifest.to_pylist() if manifest is not None else [],
         [r for r in runs if r["task"] == "publish"],
