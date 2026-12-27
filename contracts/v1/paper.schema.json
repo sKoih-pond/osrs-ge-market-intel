@@ -56,7 +56,8 @@
           "type": "null"
         },
         {
-          "$ref": "#/$defs/figures"
+          "$ref": "#/$defs/figures",
+          "unevaluatedProperties": false
         }
       ]
     },
@@ -121,7 +122,7 @@
     },
     "figures": {
       "type": "object",
-      "additionalProperties": false,
+      "$comment": "Closed where it is used (unevaluatedProperties), so a week can extend it.",
       "required": [
         "ideas",
         "filled",
@@ -174,66 +175,20 @@
       }
     },
     "week": {
-      "type": "object",
-      "additionalProperties": false,
+      "$ref": "#/$defs/figures",
       "required": [
-        "week_start",
-        "ideas",
-        "filled",
-        "wins",
-        "losses",
-        "flat",
-        "no_fill",
-        "realised_gp",
-        "promised_gp",
-        "median_filled_gp",
-        "share_kept_percent"
+        "week_start"
       ],
       "properties": {
-        "ideas": {
-          "$ref": "#/$defs/count"
-        },
-        "filled": {
-          "$ref": "#/$defs/count"
-        },
-        "wins": {
-          "$ref": "#/$defs/count"
-        },
-        "losses": {
-          "$ref": "#/$defs/count"
-        },
-        "flat": {
-          "$ref": "#/$defs/count"
-        },
-        "no_fill": {
-          "$ref": "#/$defs/count"
-        },
-        "realised_gp": {
-          "type": "integer"
-        },
-        "promised_gp": {
-          "type": "integer"
-        },
-        "median_filled_gp": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "share_kept_percent": {
-          "type": [
-            "number",
-            "null"
-          ]
-        },
         "week_start": {
           "$ref": "#/$defs/utc"
         }
-      }
+      },
+      "unevaluatedProperties": false
     },
     "accuracy_figures": {
       "type": "object",
-      "additionalProperties": false,
+      "$comment": "Closed where it is used (unevaluatedProperties), so a week can extend it.",
       "required": [
         "ideas",
         "filled",
@@ -300,76 +255,16 @@
       }
     },
     "accuracy_week": {
-      "type": "object",
-      "additionalProperties": false,
+      "$ref": "#/$defs/accuracy_figures",
       "required": [
-        "week_start",
-        "ideas",
-        "filled",
-        "fill_rate_percent",
-        "profit_rate_percent",
-        "win_rate_of_filled_percent",
-        "top10_ideas",
-        "top10_profit_rate_percent",
-        "promise_mae_gp",
-        "median_kept_percent"
+        "week_start"
       ],
       "properties": {
-        "ideas": {
-          "$ref": "#/$defs/count"
-        },
-        "filled": {
-          "$ref": "#/$defs/count"
-        },
-        "fill_rate_percent": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 100
-        },
-        "profit_rate_percent": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 100
-        },
-        "win_rate_of_filled_percent": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 100
-        },
-        "top10_ideas": {
-          "$ref": "#/$defs/count"
-        },
-        "top10_profit_rate_percent": {
-          "type": [
-            "number",
-            "null"
-          ],
-          "minimum": 0,
-          "maximum": 100
-        },
-        "promise_mae_gp": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "median_kept_percent": {
-          "type": [
-            "number",
-            "null"
-          ]
-        },
         "week_start": {
           "$ref": "#/$defs/utc"
         }
-      }
+      },
+      "unevaluatedProperties": false
     },
     "accuracy": {
       "description": "Optional (1.1.0): how often the published ideas paid off and how far they missed their promise (docs/methodology/paper_record.md). Left out when it could not be computed.",
@@ -385,7 +280,8 @@
           "type": "string"
         },
         "overall": {
-          "$ref": "#/$defs/accuracy_figures"
+          "$ref": "#/$defs/accuracy_figures",
+          "unevaluatedProperties": false
         },
         "weeks": {
           "type": "array",
