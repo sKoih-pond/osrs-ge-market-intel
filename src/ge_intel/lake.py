@@ -1,9 +1,9 @@
 """Delta tables on R2 (or a local folder), written only through delta-rs (ADR-0003, spike S1).
 
-Rules carried from S1: one commit per table per run, a checkpoint after every commit (rule 2,
-which also allows one every 10 or so; see `CHECKPOINT_EVERY`), `aws_conditional_put: etag` set
-explicitly, tables created by delta-rs with the protocol baseline reader 1 / writer 2 and no
-table features or properties.
+Rules carried from S1: one commit per table per run (the daily and weekly maintenance add a
+few, ADR-0019), a checkpoint every `CHECKPOINT_EVERY` versions (rule 2; see the constant),
+`aws_conditional_put: etag` set explicitly, tables created by delta-rs with the protocol
+baseline reader 1 / writer 2 and no table features or properties.
 """
 
 from __future__ import annotations
