@@ -310,8 +310,10 @@ def scan(
 ) -> tuple[pa.Table, pa.Table]:
     """Alerts and held-back candidates for the hours in [start, end), in one DuckDB pass.
 
-    `prices` is silver `prices_5m` and should start at least 8 days before `start` (7 days of
-    history for the hour before `start`, plus the trailing day the outage rule needs).
+    `prices` is silver `prices_5m` and should start at least `HISTORY_HOURS` + 1 hours before
+    `start` (7 days of history for the hour before `start`), as the feed reads it. With
+    `outages`, an earlier start changes only `run_hours`. Without them, the trailing day the
+    outage rule needs falls inside that history.
     `outages` holds the manifest's outage bucket starts; without it they are derived from the
     prices. `grades` holds (item_id, hour, data_grade) with the hour labelled by its start.
     """
