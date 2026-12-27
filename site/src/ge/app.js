@@ -223,19 +223,16 @@ async function statusPage() {
 }
 
 // AT7: the paper record, from paper.json and one file per day (docs/methodology/paper_record.md).
-function kept(x) {
-  return x === null ? "nothing promised" : `${x}%`;
-}
-
 function weekOf(iso) {
   return utc(iso).replace(/, 00:00 UTC$/, "");
 }
 
-// The accuracy figures (contract 1.1.0, `accuracy-v1`): one row for all weeks, then each week.
+// A percent field of the record, to one decimal place as paper.json rounds it, or the given words when null.
 function pct(x, none) {
   return x === null ? none : `${x.toFixed(1)}%`;
 }
 
+// The accuracy figures (contract 1.1.0, `accuracy-v1`): one row for all weeks, then each week.
 // Plain text, not amount(): each cell stays on one line and the table scrolls inside its region.
 function accuracyRow(label, a) {
   const cells = [
@@ -307,7 +304,7 @@ async function methodologyPage() {
       t.median_filled_gp === null ? "none bought" : amount(t.median_filled_gp, " GP"), "f-realised");
     fact(totals, "Realised in all", amount(t.realised_gp, " GP"), "f-realised");
     fact(totals, "Promised in all", amount(t.promised_gp, " GP"), "f-promised");
-    fact(totals, "Share of the promise kept", kept(t.share_kept_percent), "f-kept");
+    fact(totals, "Share of the promise kept", pct(t.share_kept_percent, "nothing promised"), "f-kept");
     document.querySelector("#weeks tbody").replaceChildren(
       ...record.weeks.slice().reverse().map((w) =>
         el(
@@ -320,7 +317,7 @@ async function methodologyPage() {
           el("td", {}, amount(w.losses)),
           el("td", {}, amount(w.realised_gp, " GP")),
           el("td", {}, amount(w.promised_gp, " GP")),
-          el("td", { text: kept(w.share_kept_percent) }),
+          el("td", { text: pct(w.share_kept_percent, "nothing promised") }),
         ),
       ),
     );
