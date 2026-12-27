@@ -4,6 +4,8 @@
 - **Date:** 2026-10-20
 - **Decided by:** Sylvester (kickoff decision 1)
 
+> **GitHub's schedule fires after all (2026-12-27):** its first `schedule` run came on 20 October, about an hour before `ge-clock` was merged, and since then it has fired about 3 or 4 times a day on average, at irregular, late times. `ge-clock` stays the clock; see ADR-0017's note "GitHub's schedule fires after all, late".
+
 > **Amended by ADR-0017 (2026-10-20):** GitHub never fired this repository's `schedule` events, so the hourly clock is a Cloudflare Cron Trigger (`ge-clock`) that dispatches the workflows. Actions still provides the compute; the GitHub schedules stay as a second clock.
 
 ## Context

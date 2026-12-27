@@ -8,7 +8,7 @@
 
 > **Amended by ADR-0015 (2026-10-20):** weekly compaction and `VACUUM` with 7-day retention keep old file versions from accumulating, so time travel reaches back 7 days. Training-set reproducibility rests on immutable partitions, the recorded table version and a row hash.
 
-> **Checkpoints since ADR-0019 (2026-12-25):** the lake checkpoints every 10th version (`lake.CHECKPOINT_EVERY`), not every run, since ADR-0019's rule D1 was accepted on 24 October 2026. S1's rule 2 allows either: every run, or about every 10 versions (`docs/spikes/S1_results.md`). The lake does it in code, not with a table property. A checkpoint lists every live file and is kept 30 days, so one per commit was a large share of the lake's growth. The weekly maintenance still checkpoints every table. It and the daily compaction are also exceptions to one commit per table per run (ADR-0019).
+> **Checkpoints since ADR-0019 (2026-12-27):** the lake checkpoints every 10th version (`lake.CHECKPOINT_EVERY`), not every run, since ADR-0019's rule D1 was accepted on 24 October 2026. S1's rule 2 allows either: every run, or about every 10 versions (`docs/spikes/S1_results.md`). The lake does it in code, not with a table property. A checkpoint lists every live file and is kept 30 days, so one per commit was a large share of the lake's growth. The weekly maintenance still checkpoints each table it tidies (`maintain.TABLES`). It and the daily compaction are also exceptions to one commit per table per run (ADR-0019).
 
 ## Context
 
