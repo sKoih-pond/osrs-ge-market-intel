@@ -276,9 +276,10 @@ def parse_usage(
             a += row["sum"]["requests"]
         elif cls == "B":
             b += row["sum"]["requests"]
-    # Rows are newest first; take each bucket's latest reading. The loop must not reuse the
-    # name `bucket`: until 3 November 2026 it did, so the previous window was counted for
-    # whichever bucket came last in the storage rows (an idle second bucket read (0, 0)).
+    # Rows are newest first; a bucket's figure is its highest reading within STORAGE_MAX_WINDOW
+    # of its newest one. The loop must not reuse the name `bucket`: until 3 November 2026 it
+    # did, so the previous window was counted for whichever bucket came last in the storage rows
+    # (an idle second bucket read (0, 0)).
     latest: dict[str, int] = {}
     newest: dict[str, datetime | None] = {}
     for row in acct["storage"]:
