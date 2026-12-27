@@ -45,6 +45,7 @@ import pyarrow.parquet as pq
 from ge_intel import anomaly
 from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import PRICES
+from ge_intel.paper import _dates
 from ge_intel.policies import CASUAL_V1
 from ge_intel.timegrid import HOUR, iso
 
@@ -82,10 +83,6 @@ class FeedUnavailable(RuntimeError):
 
 
 # --------------------------------------------------------------------------- reads
-
-
-def _dates(first: datetime, last: datetime) -> list:
-    return [first.date() + timedelta(days=d) for d in range((last.date() - first.date()).days + 1)]
 
 
 def read_prices(lake, end: datetime) -> pa.Table:
