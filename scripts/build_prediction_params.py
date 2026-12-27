@@ -3,7 +3,7 @@
 Usage: python scripts/build_prediction_params.py <params.json> [<params version>]
 
 `<params.json>` is what the probe writes with `--params-out`
-(`docs/research/probes/prediction_baseline.py` on branch `research/prediction-baseline`). The
+(`docs/research/probes/prediction_baseline.py`). The
 version of 19 December 2026 came from the sealed copy of the record, scored to 18 December 07:00,
 by PROBE below; a new version updates PROBE with its own command.
 
