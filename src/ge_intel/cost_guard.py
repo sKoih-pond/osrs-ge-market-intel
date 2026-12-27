@@ -217,10 +217,11 @@ def check_previous_run(
     return Verdict(False, (reason,), tuple(warnings))
 
 
-def _window_ops(rows: list[dict], bucket: str) -> tuple[int, int]:
+def _window_ops(rows: list[dict], bucket: str | None = None) -> tuple[int, int]:
+    """Class A and Class B requests in `rows`, for one bucket or (None) the whole account."""
     a = b = 0
     for row in rows:
-        if row["dimensions"].get("bucketName") != bucket:
+        if bucket is not None and row["dimensions"].get("bucketName") != bucket:
             continue
         cls = op_class(row["dimensions"]["actionType"])
         if cls == "A":
@@ -269,13 +270,7 @@ def parse_usage(
     if len(accounts) != 1:
         raise RuntimeError(f"expected one account in analytics response, got {len(accounts)}")
     acct = accounts[0]
-    a = b = 0
-    for row in acct["ops"]:
-        cls = op_class(row["dimensions"]["actionType"])
-        if cls == "A":
-            a += row["sum"]["requests"]
-        elif cls == "B":
-            b += row["sum"]["requests"]
+    a, b = _window_ops(acct["ops"])  # month to date: every bucket, as the allowance counts
     # Rows are newest first; a bucket's figure is its highest reading within STORAGE_MAX_WINDOW
     # of its newest one. The loop must not reuse the name `bucket`: until 3 November 2026 it
     # did, so the previous window was counted for whichever bucket came last in the storage rows
