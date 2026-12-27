@@ -312,7 +312,8 @@ PICK_MIN_FILLED = 100  # a deep record, well past the grade's floor of 30
 PICK_MIN_WIN_SHARE = 0.9  # of filled ideas
 # picks-v2 (12 Dec 2026): the stack must be under 5% of the item's instant-buy volume in the 24
 # hours before the hour. A bigger stack waits for buyers until most of it is forced out at the
-# horizon. Tuned on 2 to 25 Nov and checked once on 27 Nov to 11 Dec: docs/evidence/picks_tuning.md.
+# horizon. Tuned on 2 to 25 Nov, checked once on 27 Nov to 11 Dec (docs/evidence/picks_tuning.md);
+# not confirmed on 12 to 17 Dec, but kept: docs/evidence/out_of_sample_1217.md.
 PICK_MAX_EXIT_LOAD_BP = 500
 EXIT_LOAD_WINDOW = timedelta(hours=24)
 
