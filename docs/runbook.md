@@ -16,7 +16,7 @@ Repository settings the workflows read: secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_A
 
 ## Exit codes
 
-`0` committed success (whatever casual-v2's shadow did: it is fail soft), or a `:06` run that found the hour's last bucket not published yet and left the hour to the `:26` run (its log says `upstream_waiting`; it does not alert, and the `hourly` row in `ops/task_runs` says `waiting`; if that hour then never goes live, the next hour's `:06` run fails with a `missed_hour` line under the conditions in step 2 of "A run failed"); `1` a task failed (the log names it, and the rest of the run stops), or a `missed_hour` line; `2` R2 usage unreadable, run not started; `3` halted by the cost guard, run not started.
+`0` committed success (whatever casual-v2's shadow did: it is fail soft), or a `:06` run that found the hour's last bucket not published yet and left the hour to the `:26` run (its log says `upstream_waiting`; it does not alert, and the `hourly` row in `ops/task_runs` says `waiting`; if that hour then never goes live, the next hour's `:06` run fails with a `missed_hour` line under the conditions in step 2 of "A run failed"); `1` a task failed (the log names it, and the rest of the run stops), or a `missed_hour` line; `2` R2 usage unreadable, run not started; `3` halted by the cost guard, run not started. `hourly` never exits `4`: that is a `ge-intel history` or `ge-intel paper` step (the back-test included) that is not ready to run, such as one whose inputs are missing, stale or unreadable; the log says why.
 
 ## A run failed
 
@@ -29,7 +29,7 @@ Repository settings the workflows read: secrets `R2_ACCESS_KEY_ID`, `R2_SECRET_A
 
 ## The cost guard stopped a run (exit 2 or 3)
 
-- **Exit 2, usage unreadable:** the analytics API refused or timed out (it rate-limits after about six heavy queries in five minutes). The next run retries. If it persists, check the `CLOUDFLARE_ANALYTICS_TOKEN` secret.
+- **Exit 2, usage unreadable:** the analytics API refused or timed out. Cloudflare's documented quota is 300 GraphQL queries over a 5-minute window per user or API token (ADR-0015), and the guard sends one request per run, but spike S1 was refused ("budget depleted") after about six month-wide multi-dataset queries in six minutes (`docs/spikes/S1_results.md`). The next run retries. If it persists, check the `CLOUDFLARE_ANALYTICS_TOKEN` secret.
 - **Exit 3, month-to-date operations at 50% of a free allowance:** stop and investigate before anything else runs. Read usage in the Cloudflare dashboard (R2, Metrics). Nothing restarts on its own until the counts reset at the start of next month or the cause is fixed.
 - **Exit 3, 6 GB stored:** storage does not reset with the month, so runs stay halted until stored bytes fall below 6 GB. Check the last weekly `maintain` line (retention applied, VACUUM ran) and `storage_gb` in the guard lines; free space by fixing whatever stopped retention or VACUUM, or by a reviewed change to the retention rules (ADR-0019), then let the next run start. The guard warns from 4 GB (`warnings` in its line), well before this.
 - **Exit 3, no storage reading for `ge-intel-lake` in the last 7 days:** Cloudflare's analytics returned no storage figure for the project's bucket, so storage is unknown and the guard fails closed. Check R2's Metrics page in the dashboard; runs resume on their own once a reading comes back.
