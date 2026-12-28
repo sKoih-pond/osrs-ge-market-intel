@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from ge_intel import ingest, maintain, ops, paper, publish, shadow, wiki
 from ge_intel.build import UpstreamIncomplete, build_snapshot, refuse_old_rebuild
 from ge_intel.ingest import Context
-from ge_intel.timegrid import DAY, HOUR, floor, iso
+from ge_intel.timegrid import DAY, HOUR, floor, iso, parse_utc
 
 # How far back the scheduler heals the live 5-minute series by itself (ADR-0018): 2,016
 # buckets, cleared in about 11 hours at 96 a run and two runs an hour. An older gap is a
@@ -36,8 +36,9 @@ LIVE_GAP_WINDOW = timedelta(days=7)
 RUN_BUDGET = timedelta(minutes=7)
 # The :06 run can find the hour's last 5-minute bucket not published yet (six times since go-live,
 # three on 24 November 2026), and the :26 run then publishes well inside the 45-minute deadline.
-# Within this long of the hour's end, that wait ends the run as `waiting`, exit 0, so it does
-# not alert; later, it is a failure as before.
+# In a run that starts within this long of the hour's end, that wait ends the run as `waiting`,
+# exit 0, so it does not alert; in a later run, it is a failure as before. The run that starts
+# in this first slot also names the hours that never went live (`missed_hours`).
 FIRST_SLOT_GRACE = timedelta(minutes=20)
 
 
@@ -140,7 +141,7 @@ def run_task(
         detail = task.fn(ctx, start, end) or {}
         status = detail.pop("status", "success")
         return {"status": status, **detail}
-    except Exception as exc:
+    except BaseException as exc:  # a panic inside delta-rs is not an Exception (pyo3)
         status, detail = "failed", {"error": f"{type(exc).__name__}: {exc}"}
         raise
     finally:
@@ -198,15 +199,23 @@ def first_slot(ctx: Context, end_hour: datetime) -> bool:
     return timedelta(0) <= ctx.now() - end_hour < FIRST_SLOT_GRACE
 
 
-def missed_previous_hour(ctx: Context, end_hour: datetime) -> datetime | None:
-    """The hour before `end_hour` if it never went live although an earlier hour did."""
-    previous = end_hour - HOUR
-    published = ops.first_publish_times(
-        [r for r in ops.runs(ctx.lake, ctx.cache) if r["task"] == "publish"]
+def missed_hours(ctx: Context, end_hour: datetime) -> tuple[datetime | None, list[datetime]]:
+    """The last hour checked, and the hours that never went live (AT4).
+
+    Checks every hour from go-live on whose deadline has passed, after the last hour an earlier
+    run checked (its `hourly` row's `checked_through`) and up to the hour before `end_hour`: an
+    hour lost while the cost guard stopped runs, or while none ran in a first slot, is still
+    named, and named once. With no earlier check, only the hour before. It reads the run log the
+    cost guard already read (`ops.runs`), so nothing more from storage."""
+    rows = ops.runs(ctx.lake, ctx.cache)
+    published = ops.first_publish_times([r for r in rows if r["task"] == "publish"])
+    checks = [json.loads(r["detail"] or "{}") for r in rows if r["task"] == "hourly"]
+    after = max(
+        (parse_utc(c["checked_through"]) for c in checks if c.get("checked_through")),
+        default=end_hour - 2 * HOUR,
     )
-    if previous in published or not any(h < previous for h in published):
-        return None
-    return previous
+    due = ops.due_hour_ends(min(published, default=None), ctx.now(), after, end_hour - HOUR)
+    return (due[-1] if due else None), [h for h in due if h not in published]
 
 
 def hourly(
@@ -229,7 +238,10 @@ def hourly(
     rows: list[dict] = []
     started = datetime.now(UTC)
     ctx.deadline = started + budget
-    outcome, failed_task, deferred, missed = "success", None, [], None
+    # The run's slot is the one it starts in: a :06 run whose tasks end after 20 past is still
+    # the hour's first run.
+    in_first_slot = first_slot(ctx, end_hour)
+    outcome, failed_task, deferred, checked, missed = "success", None, [], None, []
     try:
         for name, task in REGISTRY.items():
             if only and name not in only:
@@ -237,32 +249,43 @@ def hourly(
             if ctx.out_of_time():
                 deferred.append(name)
                 continue
-            start, end = interval_for(ctx, task, end_hour)
             try:
+                start, end = interval_for(ctx, task, end_hour)
                 run_task(ctx, name, start, end, force=force, rows=rows, newest=newest)
             except UpstreamIncomplete as exc:
-                if first_slot(ctx, end_hour):
+                if in_first_slot:
                     log("upstream_waiting", task=name, reason=str(exc), retry="the :26 run")
                     outcome, failed_task = "waiting", name
                 else:
                     traceback.print_exc()
                     outcome, failed_task = "failed", name
                 break
-            except Exception:
+            except (KeyboardInterrupt, SystemExit):
+                failed_task = name
+                raise
+            except BaseException:  # a panic inside delta-rs is not an Exception (pyo3)
                 traceback.print_exc()
                 outcome, failed_task = "failed", name
                 break
-        # The alert a waiting run hands on: if the hour before never went live, say so once,
-        # in this hour's first slot, whatever the reason (AT4).
-        missed = missed_previous_hour(ctx, end_hour) if first_slot(ctx, end_hour) else None
-        if missed is not None and outcome != "failed":
-            log("missed_hour", hour=iso(missed), reason="never published; its deadline passed")
-            outcome = "failed"
+        # The alert a waiting run hands on (AT4): a first-slot run names every hour that never
+        # went live since the last check, whatever its own outcome, so a run the cost guard
+        # stopped, or one that failed or ran late, cannot hide a lost hour. After the tasks, so
+        # it never delays the page.
+        if in_first_slot:
+            checked, missed = missed_hours(ctx, end_hour)
+            for hour in missed:
+                log("missed_hour", hour=iso(hour), reason="never published; its deadline passed")
+            if missed:
+                outcome = "failed"
+    except BaseException:
+        outcome = "failed"
+        raise
     finally:
         if deferred:
             log("tasks_deferred", tasks=deferred, reason="run time budget")
+        # A failed run is recorded even when it started no task, so later runs see the failure.
         worked = [r for r in rows if r["status"] != "complete"]
-        if worked:
+        if worked or outcome == "failed":
             rows.append(
                 {
                     "run_id": ctx.run_id,
@@ -274,7 +297,8 @@ def hourly(
                     "status": outcome,
                     "detail": {
                         "failed_task": failed_task,
-                        "missed_hour": iso(missed) if missed else None,
+                        "missed_hours": [iso(h) for h in missed],
+                        "checked_through": iso(checked) if checked else None,
                         "deferred": deferred,
                         "commits": ctx.lake.commits,
                     },
