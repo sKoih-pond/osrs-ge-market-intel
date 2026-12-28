@@ -56,7 +56,7 @@ def build(probe: dict, version: str, made_by: str) -> dict:
 def main() -> None:
     src = Path(sys.argv[1])
     version = sys.argv[2] if len(sys.argv) > 2 else "prediction-baseline-v1/2026-12-19"
-    made_by = f"{PROBE} (branch research/prediction-baseline), then "
+    made_by = f"{PROBE}, then "
     made_by += f"python scripts/build_prediction_params.py {src.name} {version}"
     doc = build(json.loads(src.read_text()), version, made_by)
     OUT.write_text(json.dumps(doc, indent=1) + "\n")
