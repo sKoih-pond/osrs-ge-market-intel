@@ -55,6 +55,10 @@ class ContractViolation(ValueError):
     pass
 
 
+class PublishRefused(RuntimeError):
+    """A deploy of an hour older than the newest hour live would put the site back."""
+
+
 def validate(name: str, document: dict) -> None:
     schema = json.loads((CONTRACTS / f"{name}.schema.json").read_text())
     errors = sorted(
@@ -379,7 +383,26 @@ def deploy(dist: Path) -> None:
     )
 
 
+def refuse_older_hour(ctx: Context, end: datetime) -> None:
+    """Refuse to deploy an hour older than the newest hour live. A run by hand with `end` set to
+    an old hour would otherwise put the site back until the next hour's `:06` run. The run log
+    is the one the cost guard read (`ops.runs` keeps it), so this adds no read."""
+    live = ops.first_publish_times(
+        [r for r in ops.runs(ctx.lake, ctx.cache) if r["task"] == "publish"]
+    )
+    newest = max(live, default=None)
+    if newest is not None and end < newest:
+        raise PublishRefused(
+            f"refused: the hour ending {iso(newest)} is live; deploying the older hour ending "
+            f"{iso(end)} would put the site back (docs/runbook.md, Deploying and rolling back "
+            "the page)"
+        )
+
+
 def publish(ctx: Context, start: datetime, end: datetime) -> dict:
+    deployed = os.environ.get("GE_DEPLOY") == "1"
+    if deployed:
+        refuse_older_hour(ctx, end)  # before the hour's reads: a refusal costs nothing more
     table = ctx.lake.read(SNAPSHOT, filters=[("snapshot_date", "=", end.date())])
     rows = [r for r in (table.to_pylist() if table is not None else []) if r["snapshot_at"] == end]
     if not rows:
@@ -410,7 +433,6 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
         days,
         anomalies,
     )
-    deployed = os.environ.get("GE_DEPLOY") == "1"
     if deployed:
         deploy(dist)
     return {

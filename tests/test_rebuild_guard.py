@@ -4,7 +4,8 @@ The fixture hour ends at 22:00 UTC on 19 October 2026, so it is among the first 
 run of Monday 23 November deletes from: rule A1 drops the hour's rows that are not ideas and
 rule B1 its /latest day. A forced rebuild of the hour after that would regrade it and overwrite
 its idea rows, so it is refused. The newest closed hour still builds and publishes as before,
-forced or not, and never reaches the guard.
+forced or not, and never reaches the guard. Nor is an old hour deployed once a newer hour is
+live: that would put the site back an hour.
 """
 
 import dataclasses
@@ -16,7 +17,7 @@ import pyarrow as pa
 import pytest
 from conftest import FIXTURE_END, FIXTURE_NOW, make_context
 
-from ge_intel import ingest, maintain, tasks
+from ge_intel import cli, ingest, maintain, ops, publish, tasks
 from ge_intel.build import SNAPSHOT, RebuildRefused, hour_scope
 from ge_intel.lake import content_hash
 from ge_intel.maintain import PROPOSED
@@ -194,3 +195,100 @@ def test_an_old_hour_with_its_latest_rows_and_no_rows_kept_still_builds(lake):
     out = tasks.run_task(ctx, "build_snapshot", HOUR_START, FIXTURE_END, force=True, rows=rows)
     assert out["status"] == "success" and out["ideas"] > 0
     assert content_hash(ctx.lake.read(SNAPSHOT), KEYS) == first
+
+
+# ---------------------------------------------------------------- deploying an old hour
+
+NEXT_HOUR = FIXTURE_END + timedelta(hours=1)
+
+
+def publish_row(hour, status="success"):
+    """The publish row of an earlier run for `hour`: `success` if it deployed."""
+    at = hour + timedelta(minutes=9)
+    return {
+        "run_id": "earlier-run",
+        "task": "publish",
+        "interval_start": hour - timedelta(hours=1),
+        "interval_end": hour,
+        "started_at": at,
+        "finished_at": at,
+        "status": status,
+        "detail": {},
+        "code_version": "t",
+        "orchestrator": "t",
+    }
+
+
+@pytest.fixture
+def deploys(lake, monkeypatch):
+    """GE_DEPLOY=1 on the copied lake, each deploy recorded instead of run."""
+    calls = []
+    monkeypatch.setenv("GE_DEPLOY", "1")
+    monkeypatch.setattr(publish, "deploy", calls.append)
+    return calls
+
+
+def test_a_run_by_hand_of_an_older_hour_cannot_put_the_site_back(lake, deploys, capsys):
+    """The fixture hour never went live (its publish was only built), so a dispatch with `end`
+    set to it runs publish without `force`. Once the next hour is live, deploying it would put
+    the site back an hour until the next :06 run, so publish refuses it."""
+    ctx = make_context(lake, now=NEXT_HOUR + timedelta(minutes=40))
+    ops.flush(ctx.lake, [publish_row(NEXT_HOUR)])  # 23:00 went live at 23:09
+    code = tasks.hourly(ctx, FIXTURE_END)
+    assert deploys == []
+    assert code == 1
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert events[-1]["outcome"] == "failed" and events[-1]["failed_task"] == "publish"
+    rows = ctx.lake.read(TASK_RUNS).to_pylist()
+    [failed] = [r for r in rows if r["task"] == "publish" and r["status"] == "failed"]
+    error = json.loads(failed["detail"])["error"]
+    assert error.startswith("PublishRefused: refused")
+    assert "2026-10-19T23:00:00Z" in error and "2026-10-19T22:00:00Z" in error
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        [],  # the fixture hour was only built: nothing is live yet
+        [(NEXT_HOUR, "built")],  # a newer hour built without a deploy changed nothing
+        [(HOUR_START, "success")],  # the hour before is live
+        [(FIXTURE_END, "success")],  # the same hour, deployed again
+    ],
+)
+def test_the_newest_hour_still_deploys(lake, deploys, recorded):
+    ctx = make_context(lake)
+    ops.flush(ctx.lake, [publish_row(hour, status) for hour, status in recorded])
+    rows: list[dict] = []
+    out = tasks.run_task(ctx, "publish", HOUR_START, FIXTURE_END, force=True, rows=rows)
+    assert out["status"] == "success" and len(deploys) == 1
+
+
+def test_an_older_hour_still_builds_without_a_deploy(lake):
+    """With GE_DEPLOY off nothing reaches the site, so nothing is checked."""
+    ctx = make_context(lake, now=NEXT_HOUR + timedelta(minutes=40))
+    ops.flush(ctx.lake, [publish_row(NEXT_HOUR)])
+    rows: list[dict] = []
+    out = tasks.run_task(ctx, "publish", HOUR_START, FIXTURE_END, force=True, rows=rows)
+    assert out["status"] == "built"
+
+
+def test_the_check_shares_the_run_log_read_of_the_cost_guard(lake, deploys, monkeypatch):
+    """As `ge-intel hourly` runs: the cost guard reads ops/task_runs first (`cli.previous_run`),
+    and the tasks up to publish, publish's check included, use that one read."""
+    ctx = make_context(lake)
+    read, names = ctx.lake.read, []
+    monkeypatch.setattr(
+        ctx.lake, "read", lambda name, *a, **k: names.append(name) or read(name, *a, **k)
+    )
+    task = tasks.REGISTRY["publish"]
+    counts = []
+
+    def counted(c, start, end):
+        out = task.fn(c, start, end)
+        counts.append(names.count(TASK_RUNS))
+        return out
+
+    monkeypatch.setitem(tasks.REGISTRY, "publish", dataclasses.replace(task, fn=counted))
+    cli.previous_run(ctx)
+    assert tasks.hourly(ctx, FIXTURE_END) == 0
+    assert len(deploys) == 1 and counts == [1]
