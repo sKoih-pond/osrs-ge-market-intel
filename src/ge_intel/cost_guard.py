@@ -197,7 +197,7 @@ def check_previous_run(
     warnings: list[str] = []
     if usage.as_of - previous.finished_at < SETTLE:
         warnings.append(
-            f"previous run {previous.run_id} ended under {SETTLE // timedelta(minutes=1)} "
+            f"previous run {previous.run_id} ended under {SETTLE / timedelta(minutes=1):g} "
             "minutes ago; counts may be low"
         )
     over = []
