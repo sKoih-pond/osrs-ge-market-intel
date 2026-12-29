@@ -2,8 +2,9 @@
 docs/registrations/casual-v2.md for check c). Read only: it reads a pulled copy of the lake and
 writes nothing but OUTDIR/shadow_verdict.json.
 
-Run it at 4291d03, or at any commit where src/ge_intel/shadow.py and
-docs/research/probes/prediction_gate.py are unchanged from 4291d03: the verdict leans on both.
+Run it at 4291d03, or at any commit where src/ge_intel/shadow.py,
+docs/research/probes/prediction_gate.py and docs/research/probes/shadow_parity.py are unchanged
+from 4291d03: the verdict leans on all three.
 
 usage: PYTHONPATH=src .venv/bin/python docs/research/probes/shadow_verdict.py judge --cache DIR
        --main-commits FILE --model src/ge_intel/models/casual-v2.json --out OUTDIR [--days 7]
