@@ -21,6 +21,7 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
+from ge_intel import tax
 from ge_intel.policies import CASUAL_V1, Policy
 from ge_intel.timegrid import iso, sql_ts
 
@@ -29,8 +30,6 @@ GRADE_VERSION = "exec-grade-v1"
 ACCURACY_VERSION = "accuracy-v1"
 PUBLISHED_RANK = 100  # the page lists the top 100 ideas
 UNPUBLISHED_START = timedelta(minutes=45)  # an hour that never went live: its AT4 deadline
-TAX_RATE_BP = 200  # ADR-0007, 2% since 29 May 2025; every scored idea is after that
-TAX_CAP = 5_000_000
 GRADE_DAYS = 14
 GRADE_MIN_FILLED = 30
 GRADE_A_CAPTURE = 0.30
@@ -43,9 +42,14 @@ def not_flippable_ids(path: Path = SEED) -> list[int]:
 
 
 def _tax(price: str, exempt: str) -> str:
-    return (
-        f"(case when {exempt} then 0 else least(({price} * {TAX_RATE_BP}) // 10000, {TAX_CAP}) end)"
-    )
+    # ADR-0007 from its one source, tax.py: the rate in force at the idea's hour (`snapshot_at`),
+    # as the mart's macro reads it (dbt_plugin.py). A new era leaves the hours before it unchanged.
+    rate = "0"
+    for era in tax.TAX_ERAS:  # oldest first; each later era wraps the earlier ones
+        since = f"timestamptz '{era.starts_at.isoformat()}'"
+        rate = f"case when snapshot_at >= {since} then {era.rate_bp} else {rate} end"
+    cap = tax.TAX_CAP_PER_ITEM
+    return f"(case when {exempt} then 0 else least(({price} * ({rate})) // 10000, {cap}) end)"
 
 
 def score_sql(policy: Policy, data_end: datetime) -> str:
@@ -278,7 +282,7 @@ def connect_cache(cache: Path) -> duckdb.DuckDBPyConnection:
 def connect_tables(
     ideas: pa.Table, prices: pa.Table, publishes: pa.Table
 ) -> duckdb.DuckDBPyConnection:
-    """A connection over in-memory inputs (tests, and the hourly task once it reads the lake)."""
+    """A connection over in-memory inputs: the hourly task's reads of the lake, and tests."""
     con = duckdb.connect()
     con.sql("set TimeZone = 'UTC'")
     for name, table in (("ideas", ideas), ("prices", prices), ("publishes", publishes)):
@@ -303,12 +307,12 @@ def score(con: duckdb.DuckDBPyConnection, policy: Policy = CASUAL_V1, end: datet
 
 # --- Manual-trade check (kickoff decision 12): which live ideas to try in game ----------------
 
-PICKS_VERSION = "picks-v2"
 PICK_MIN_FILLED = 100  # a deep record, well past the grade's floor of 30
 PICK_MIN_WIN_SHARE = 0.9  # of filled ideas
 # picks-v2 (12 Dec 2026): the stack must be under 5% of the item's instant-buy volume in the 24
 # hours before the hour. A bigger stack waits for buyers until most of it is forced out at the
-# horizon. Tuned on 2 to 25 Nov and checked once on 27 Nov to 11 Dec: docs/evidence/picks_tuning.md.
+# horizon. Tuned on 2 to 25 Nov, checked once on 27 Nov to 11 Dec (docs/evidence/picks_tuning.md);
+# not confirmed on 12 to 17 Dec, but kept: docs/evidence/out_of_sample_1217.md.
 PICK_MAX_EXIT_LOAD_BP = 500
 EXIT_LOAD_WINDOW = timedelta(hours=24)
 
@@ -449,8 +453,6 @@ def built_idea_hours(run_rows: list[dict], oldest: datetime, newest: datetime) -
     """Hour ends in [oldest, newest] whose snapshot build succeeded with at least one idea, from
     the run log. An hour whose build row was lost (a run killed before it wrote its log) is
     found only by a backfill, which reads the mart itself."""
-    import json
-
     hours = set()
     for r in run_rows:
         if r["task"] != "build_snapshot" or r["status"] != "success":
@@ -793,21 +795,11 @@ def record_documents(
         cast(median(realised_gp) filter (where bought_qty > 0) as bigint) as median_filled_gp,
         round(100 * sum(realised_gp) / nullif(sum(promised_gp), 0), 1) as share_kept_percent
     """
-    totals = con.sql(f"select min(snapshot_at), max(snapshot_at), {figures} from pub").fetchone()
+    overall = con.sql(f"select min(snapshot_at), max(snapshot_at), {figures} from pub")
+    keys = overall.columns[2:]  # the figures' own names, as accuracy_figures reads them
+    totals = overall.fetchone()
     if not totals[2]:
         return summary, {}
-    keys = [
-        "ideas",
-        "filled",
-        "wins",
-        "losses",
-        "flat",
-        "no_fill",
-        "realised_gp",
-        "promised_gp",
-        "median_filled_gp",
-        "share_kept_percent",
-    ]
     summary["first_hour"], summary["last_hour"] = _iso(totals[0]), _iso(totals[1])
     summary["totals"] = dict(zip(keys, totals[2:], strict=True))
     weeks = con.sql(
