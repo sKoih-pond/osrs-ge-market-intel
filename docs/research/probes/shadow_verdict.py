@@ -1,0 +1,1246 @@
+"""casual-v2's shadow week, judged exactly as docs/registrations/casual-v2-shadow.md says (with
+docs/registrations/casual-v2.md for check c). Read only: it reads a pulled copy of the lake and
+writes nothing but OUTDIR/shadow_verdict.json.
+
+Run it at 4291d03, or at any commit where src/ge_intel/shadow.py and
+docs/research/probes/prediction_gate.py are unchanged from 4291d03: the verdict leans on both.
+
+usage: PYTHONPATH=src .venv/bin/python docs/research/probes/shadow_verdict.py judge --cache DIR
+       --main-commits FILE --model src/ge_intel/models/casual-v2.json --out OUTDIR [--days 7]
+       or: PYTHONPATH=src .venv/bin/python docs/research/probes/shadow_verdict.py selftest
+DIR holds gold__shadow_scores, ops__task_runs, gold__paper_record, silver__wiki_5m_buckets
+(every row and column), gold__market_snapshot (every column of the is_idea rows) and
+silver__prices_5m (.parquet), and pull.json: {"pulled_at": ISO, "tables": {"gold/shadow_scores":
+{"version", "files", "rows", "sha256"}, ...}}. Every file's SHA-256 and row count is checked
+against pull.json first. FILE holds the full SHAs of `git rev-list --first-parent
+<merge commit>~1..origin/main`, one per line. --days other than 7 is a rehearsal: the output
+says so and it is never the registered verdict.
+
+Exit codes: 0 every check built so far passes, 1 one fails, 2 refused (a trap or contract fault;
+no verdict file is written). Built so far: the counted rows and the shadow days, the exclusion
+table, the traps, the record's coverage, check (a)1 and check (a)2. Checks (b) and (c) are not
+built yet, so the week's verdict reads "incomplete".
+
+Readings of the registration (each is printed in the output too):
+- The counted view and the first-day query run verbatim: the probe's copy must equal the
+  registration's block byte for byte, and the first day must be the same under Sydney's time.
+- An hour is the idea hour, `snapshot_at`, which is the run's `interval_end`; the shadow days
+  are the hours with snapshot_at in [first day, first day + days).
+- (a)2: a run is one `run_id`; its start and end are its `hourly` row's `started_at` and
+  `finished_at`, linked to its `shadow_casual_v2` row by run_id and interval_end. The next
+  scheduled slot is the first :06:00 or :26:00 strictly after the start (hourly.yml's cron).
+  "Over the shadow days" takes the runs whose shadow row is for a shadow-day hour and the
+  shadow-day hours that were late; a holding run of any hour can be the one that held a late
+  hour. Every orchestrator counts, as the text has no exception; each hold names its own.
+- The run that first published an hour is the run of its earliest successful `publish` row
+  (`ops.first_publish_times`); "in the 10 minutes before" it started is [start - 10 min,
+  start]. Late is AT4's rule: first publish more than `ops.ON_TIME` after the hour's end.
+- The seven days before are seven days whatever --days is.
+- Every shadow-day hour with casual-v1 idea rows must hold paper-v1 record rows and be covered
+  by a successful score_paper run (first_hour to last_hour, less its waiting list), or the
+  week cannot be judged yet and the probe refuses.
+"""
+
+import argparse
+import json
+import re
+import statistics
+import sys
+import tempfile
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import duckdb
+
+sys.path.insert(0, str(Path(__file__).parent))
+import prediction_gate as gate  # noqa: E402
+
+from ge_intel import ingest, ops, shadow  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[3]
+REGISTRATION = REPO / "docs/registrations/casual-v2-shadow.md"
+WORKFLOW = REPO / ".github/workflows/hourly.yml"
+REGISTERED_VERSION = "casual-v2/2026-12-19"
+DAYS = 7
+HOUR = timedelta(hours=1)
+DAY = timedelta(days=1)
+CRON = "6,26 * * * *"  # hourly.yml: the scheduled slots
+SLOTS = (6, 26)
+HOLD_MAX = timedelta(minutes=4)
+BEFORE = timedelta(minutes=10)
+LOGGED_SHARE = 0.95
+SHA40 = re.compile(r"[0-9a-f]{40}")
+
+# table -> the view it is loaded as; the file is the table name with "/" as "__"
+TABLES = {
+    "gold/shadow_scores": "shadow_scores",
+    "ops/task_runs": "task_runs",
+    "gold/paper_record": "paper_record",
+    "silver/wiki_5m_buckets": "buckets",
+    "gold/market_snapshot": "market_snapshot",
+    "silver/prices_5m": "prices",
+}
+TS = "TIMESTAMP WITH TIME ZONE"
+# Columns each view must have; a timestamp must carry its time zone (a naive one would compare
+# in the session's zone and shift `logged_at < snapshot_at + 1 hour` silently).
+COLUMNS = {
+    "shadow_scores": {f.name: str(f.type) for f in shadow.SCHEMA},
+    "task_runs": {f.name: str(f.type) for f in ops.RUNS_SCHEMA},
+    "buckets": {f.name: str(f.type) for f in ingest.BUCKETS_SCHEMA},
+    "prices": {f.name: str(f.type) for f in ingest.PRICES_SCHEMA},
+    "paper_record": {
+        "snapshot_at": "timestamp[us, tz=UTC]",
+        "snapshot_date": "date32[day]",
+        "item_id": "int32",
+        "policy_id": "string",
+        "scorer_version": "string",
+        "horizon": "timestamp[us, tz=UTC]",
+    },
+    "market_snapshot": {
+        "snapshot_at": "timestamp[us, tz=UTC]",
+        "snapshot_date": "date32[day]",
+        "item_id": "int32",
+        "policy_id": "string",
+        "is_idea": "bool",
+    },
+}
+
+# The registration's block, byte for byte (checked against the file at every run).
+COUNTED_SQL = """create or replace temp view counted as
+select s.*
+from shadow_scores s
+where s.artefact_sha256 = '49a4590e388b1892da0b2ee061fe18ec5d141fa168373350c291101da1a95ca4'
+  and s.logged_at < s.snapshot_at + interval 1 hour
+  and exists (
+    select 1 from task_runs r
+    where r.task = 'shadow_casual_v2' and r.status = 'success'
+      and r.interval_end = s.snapshot_at
+      and try_cast(json_extract_string(r.detail, '$.logged') as integer) > 0
+      and r.orchestrator = 'github-actions'
+      and r.code_version in (select sha from main_commits));
+
+select (date_trunc('day', min(logged_at) at time zone 'UTC') + interval 1 day) at time zone 'UTC'
+    as first_shadow_day
+from counted;
+"""
+ROW_CLAUSES = ("s.logged_at < s.snapshot_at + interval 1 hour",)  # the SHA clause is found below
+RUN_CLAUSES = (  # inside the exists, in the registration's order
+    "r.task = 'shadow_casual_v2'",
+    "r.status = 'success'",
+    "r.interval_end = s.snapshot_at",
+    "try_cast(json_extract_string(r.detail, '$.logged') as integer) > 0",
+    "r.orchestrator = 'github-actions'",
+    "r.code_version in (select sha from main_commits)",
+)
+# Detail keys the code writes (duration_s is added by tasks.run_task to every row).
+SHADOW_DETAILS = {
+    ("success", ("hour", "logged", "model_version")),  # shadow.shadow_hour, rows written
+    ("success", ("hour", "logged", "reason")),  # already logged
+    ("success", ("skipped",)),  # the off switch
+    ("success", ("unavailable",)),  # fail soft
+    ("failed", ("error",)),  # run_task's own catch (should never happen: fail soft)
+}
+
+
+class Refused(Exception):
+    """A contract or trap fault: no verdict."""
+
+
+def say(*lines):
+    for line in lines:
+        print(line, flush=True)
+
+
+def warn(notes, text):
+    notes.append(text)
+    say(f"  WARNING: {text}")
+
+
+def iso(t):
+    return t.astimezone(UTC).isoformat().replace("+00:00", "Z") if t else None
+
+
+def secs(d):
+    return round(d.total_seconds(), 3)
+
+
+def median(xs):
+    return round(statistics.median(xs), 3) if xs else None
+
+
+def p95(xs):
+    if len(xs) < 2:
+        return round(xs[0], 3) if xs else None
+    return round(statistics.quantiles(xs, n=100, method="inclusive")[94], 3)
+
+
+def next_slot(t):
+    """The first scheduled slot (:06:00 or :26:00) strictly after `t`."""
+    base = t.replace(minute=0, second=0, microsecond=0)
+    return next(
+        base + timedelta(minutes=m)
+        for m in (*SLOTS, SLOTS[0] + 60)
+        if base + timedelta(minutes=m) > t
+    )
+
+
+# --- inputs ------------------------------------------------------------------------------------
+
+
+def load(cache):
+    """A DuckDB session in UTC with each pulled table as a view, after checking every file's
+    SHA-256 and row count against pull.json, and its columns and time zones."""
+    path = cache / "pull.json"
+    if not path.exists():
+        raise Refused(f"{path} is missing")
+    pull = json.loads(path.read_text())
+    con = duckdb.connect()
+    con.sql("set TimeZone = 'UTC'")
+    say(f"pull.json: pulled_at {pull['pulled_at']}")
+    for name, view in TABLES.items():
+        f = cache / f"{name.replace('/', '__')}.parquet"
+        entry = pull["tables"].get(name)
+        if entry is None or not f.exists():
+            raise Refused(f"{name}: no file {f.name} or no entry in pull.json")
+        digest = gate.sha256(f)
+        rows = con.sql(f"select count(*) from read_parquet('{f}')").fetchone()[0]
+        say(
+            f"  {name}: version {entry['version']}, files {entry['files']}, rows {rows:,}, "
+            f"sha256 {digest}"
+        )
+        if digest != entry["sha256"]:
+            raise Refused(f"{name}: SHA-256 {digest} is not pull.json's {entry['sha256']}")
+        if rows != entry["rows"]:
+            raise Refused(f"{name}: {rows} rows, pull.json says {entry['rows']}")
+        con.sql(f"create view {view} as select * from read_parquet('{f}')")
+        types = dict(con.sql(f"select column_name, column_type from (describe {view})").fetchall())
+        for col, arrow in COLUMNS[view].items():
+            if col not in types:
+                raise Refused(f"{name}: no column {col}")
+            if arrow.startswith("timestamp") and types[col] != TS:
+                raise Refused(f"{name}.{col} is {types[col]}, not {TS}: a time zone was lost")
+    if con.sql("select count(*) from market_snapshot where not is_idea").fetchone()[0]:
+        raise Refused("gold/market_snapshot holds rows that are not ideas: not the pull's filter")
+    return con, pull
+
+
+def main_commits(path):
+    shas = [line.strip() for line in Path(path).read_text().splitlines() if line.strip()]
+    bad = [s for s in shas if not SHA40.fullmatch(s)]
+    if bad or not shas:
+        raise Refused(f"{path}: every line must be a full 40-hex SHA (bad: {bad[:3]})")
+    if len(set(shas)) != len(shas):
+        raise Refused(f"{path}: a SHA is listed twice")
+    return shas
+
+
+def registered_sql():
+    """The view and the query from the registration, after checking the probe's copy."""
+    text = REGISTRATION.read_text()
+    block = re.search(r"```sql\n(create or replace temp view counted.*?)```", text, re.S)
+    if not block or block[1] != COUNTED_SQL:
+        raise Refused("the registration's counted query is not the probe's copy")
+    view, query = (s.strip() for s in COUNTED_SQL.split(";") if s.strip())
+    sha = re.search(r"s\.artefact_sha256 = '([0-9a-f]{64})'", view)[1]
+    if f"**SHA-256:** `{sha}`" not in text:
+        raise Refused("the SHA-256 in the query is not the one the registration names")
+    return view, query, sha
+
+
+def runs_of(con):
+    rows = con.sql("select * from task_runs").to_arrow_table().to_pylist()
+    for r in rows:
+        r["d"] = json.loads(r["detail"]) if r["detail"] else {}
+        r["d"] = r["d"] if isinstance(r["d"], dict) else {}
+    return rows
+
+
+def logged_value(d):
+    """`logged` as the registered try_cast reads it (an integer, or None)."""
+    v = d.get("logged")
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        return int(str(v))
+    except ValueError:
+        return None
+
+
+# --- traps -------------------------------------------------------------------------------------
+
+
+def traps(con, runs, shas, notes):
+    """The ways a check could count zero, or the wrong rows, without saying so."""
+    say("traps:")
+    out = {}
+    shadow_rows = [r for r in runs if r["task"] == "shadow_casual_v2"]
+    lengths = Counter(len(r["code_version"] or "") for r in runs)
+    say(f"  code_version lengths over all task rows: {dict(sorted(lengths.items()))}")
+    short = []
+    for r in shadow_rows:
+        cv = r["code_version"] or ""
+        if not SHA40.fullmatch(cv):
+            prefix_of = [s for s in shas if cv and s.startswith(cv)]
+            short.append({"run_id": r["run_id"], "hour": iso(r["interval_end"]), "code": cv})
+            warn(
+                notes,
+                f"shadow row of {r['run_id']} for {iso(r['interval_end'])} has code_version "
+                f"{cv!r}, not a full SHA"
+                + (f" (a short form of main commit {prefix_of[0]}): " if prefix_of else ": ")
+                + "the registered query excludes it",
+            )
+    out["short_code_versions"] = short
+    seen = {r["code_version"] for r in shadow_rows}
+    out["main_commits_seen"] = [s for s in shas if s in seen]
+    say(f"  main commits with shadow rows: {len(out['main_commits_seen'])} of {len(shas)}")
+
+    # Detail keys of the shadow and score_paper rows.
+    shapes = Counter(
+        (r["status"], tuple(sorted(set(r["d"]) - {"duration_s"}))) for r in shadow_rows
+    )
+    out["shadow_detail_shapes"] = [
+        {"status": s, "keys": list(k), "rows": n} for (s, k), n in sorted(shapes.items())
+    ]
+    for (s, k), n in sorted(shapes.items()):
+        say(f"  shadow_casual_v2 {s} detail keys {list(k)}: {n} rows")
+        if (s, k) not in SHADOW_DETAILS:
+            warn(notes, f"shadow_casual_v2 detail keys {list(k)} ({s}) are not the code's")
+    for r in shadow_rows:
+        if "logged" in r["d"] and logged_value(r["d"]) is None:
+            warn(notes, f"{r['run_id']}: logged {r['d']['logged']!r} does not cast to an integer")
+    paper_rows = [r for r in runs if r["task"] == "score_paper"]
+    pshapes = Counter(
+        (r["status"], tuple(sorted(set(r["d"]) - {"duration_s"}))) for r in paper_rows
+    )
+    for (s, k), n in sorted(pshapes.items()):
+        say(f"  score_paper {s} detail keys {list(k)}: {n} rows")
+    for r in paper_rows:
+        if r["status"] != "success":
+            continue
+        has = "first_hour" in r["d"] and "last_hour" in r["d"]
+        if has != bool(r["d"].get("hours_scored")):
+            warn(notes, f"{r['run_id']}: score_paper first/last hour do not match hours_scored")
+
+    # Units and zones: idea hours on the hour, logged_at after the hour's end.
+    off = con.sql(
+        "select count(*) from shadow_scores where snapshot_at <> date_trunc('hour', snapshot_at)"
+    ).fetchone()[0]
+    if off:
+        raise Refused(f"{off} shadow rows have a snapshot_at off the hour: a unit or zone shift")
+    lag = con.sql(
+        "select min(epoch(logged_at) - epoch(snapshot_at)), median(epoch(logged_at) - "
+        "epoch(snapshot_at)), max(epoch(logged_at) - epoch(snapshot_at)), count(*) filter "
+        "(where logged_at < snapshot_at), count(*) filter (where logged_at >= snapshot_at + "
+        "interval 1 hour) from shadow_scores"
+    ).fetchone()
+    out["lag_s"] = {"min": lag[0], "median": lag[1], "max": lag[2], "an_hour_or_more": lag[4]}
+    say(
+        f"  logged_at - snapshot_at (s): min {lag[0]}, median {lag[1]}, max {lag[2]}; "
+        f"{lag[4]} rows an hour or more late"
+    )
+    if lag[3]:
+        warn(notes, f"{lag[3]} shadow rows were logged before their hour ended")
+
+    # Each shadow row has exactly one hourly row of its run and hour.
+    hourly = Counter((r["run_id"], r["interval_end"]) for r in runs if r["task"] == "hourly")
+    unlinked = [r for r in shadow_rows if hourly[(r["run_id"], r["interval_end"])] != 1]
+    out["shadow_rows_without_one_hourly_row"] = len(unlinked)
+    say(f"  shadow rows: {len(shadow_rows)}, without exactly one hourly row: {len(unlinked)}")
+    for r in unlinked[:10]:
+        warn(
+            notes,
+            f"{r['run_id']} ({r['orchestrator']}) for {iso(r['interval_end'])}: no hourly row",
+        )
+    return out
+
+
+def link_counted(con, runs, shas, notes):
+    """Each counted hour against the run that logged it: one qualifying run row, one logged_at
+    inside that row's start and end, and as many rows as its `logged`."""
+    main = set(shas)
+    qualifying = {}
+    for r in runs:
+        if (
+            r["task"] == "shadow_casual_v2"
+            and r["status"] == "success"
+            and (logged_value(r["d"]) or 0) > 0
+            and r["orchestrator"] == "github-actions"
+            and r["code_version"] in main
+        ):
+            qualifying.setdefault(r["interval_end"], []).append(r)
+    hours = con.sql(
+        "select snapshot_at, count(*), min(logged_at), max(logged_at), count(distinct logged_at) "
+        "from counted group by 1 order by 1"
+    ).fetchall()
+    faults = []
+    for h, n, lo, _hi, k in hours:
+        rs = qualifying.get(h, [])
+        r = rs[0] if len(rs) == 1 else None
+        ok = (
+            r is not None
+            and k == 1
+            and r["started_at"] <= lo <= r["finished_at"]
+            and logged_value(r["d"]) == n
+        )
+        if not ok:
+            faults.append(iso(h))
+            warn(
+                notes,
+                f"counted hour {iso(h)}: {n} rows, {k} logged_at, {len(rs)} qualifying run rows"
+                + (
+                    f", run logged {logged_value(r['d'])} in [{iso(r['started_at'])}, "
+                    f"{iso(r['finished_at'])}], rows at {iso(lo)}"
+                    if r
+                    else ""
+                ),
+            )
+    say(
+        f"  counted hours linked to the run that logged them: {len(hours) - len(faults)} of "
+        f"{len(hours)}"
+    )
+    return {"counted_hours": len(hours), "link_faults": faults}
+
+
+# --- the shadow days and the exclusion table ---------------------------------------------------
+
+
+def exclusion(con, view, sha, lo, hi):
+    """What each clause of the registered view excludes. "fails": rows failing that clause; for
+    a clause inside the exists, rows whose hour has no shadow_casual_v2 run row passing it (the
+    task line: no shadow_casual_v2 row for the hour; the interval_end line: no run row of any
+    task for the hour). "alone": rows the view gains when that clause alone is dropped from its
+    text (replaced by true), so rows that fail it and nothing else."""
+    sha_clause = f"s.artefact_sha256 = '{sha}'"
+    exists = view[view.index("exists (") :]
+    clauses = [("artefact_sha256", sha_clause), ("logged_at within the hour", ROW_CLAUSES[0])]
+    clauses += [("exists (any run row)", exists)]
+    clauses += [(f"exists: {c}", c) for c in RUN_CLAUSES]
+    scopes = {
+        "all": "true",
+        "shadow_days": f"snapshot_at >= {gate.ts(lo)} and snapshot_at < {gate.ts(hi)}",
+    }
+
+    def n(sql, where):
+        return con.sql(
+            f"select count(*), count(distinct snapshot_at) from ({sql}) where {where}"
+        ).fetchone()
+
+    table = {}
+    for scope, where in scopes.items():
+        total = n("select * from shadow_scores", where)
+        counted = n("select * from counted", where)
+        rows = []
+        for name, clause in clauses:
+            if view.count(clause) != 1:
+                raise Refused(f"clause {clause!r} is not once in the registered view")
+            relaxed = view.replace(clause, "true", 1).replace("view counted", "view relaxed", 1)
+            if relaxed == view:
+                raise Refused(f"dropping {clause!r} changed nothing")
+            con.sql(relaxed)
+            alone = n("select * from relaxed except all select * from counted", where)
+            if name.startswith("exists: "):
+                hour, task = RUN_CLAUSES[2], RUN_CLAUSES[0]
+                cond = hour if clause in (hour, task) else f"{hour} and {task}"
+                cond = cond if clause == hour else f"{cond} and {clause}"
+                fails = n(
+                    "select * from shadow_scores s where not exists (select 1 from task_runs r "
+                    f"where {cond})",
+                    where,
+                )
+            elif name.startswith("exists"):
+                fails = n(f"select * from shadow_scores s where not {exists}", where)
+            else:
+                fails = n(f"select * from shadow_scores s where not ({clause})", where)
+            rows.append(
+                {
+                    "clause": name,
+                    "fails_rows": fails[0],
+                    "fails_hours": fails[1],
+                    "alone_rows": alone[0],
+                    "alone_hours": alone[1],
+                }
+            )
+        table[scope] = {
+            "rows": total[0],
+            "hours": total[1],
+            "counted_rows": counted[0],
+            "counted_hours": counted[1],
+            "excluded_rows": total[0] - counted[0],
+            "clauses": rows,
+        }
+    con.sql("drop view if exists relaxed")
+    for scope, t in table.items():
+        say(
+            f"exclusion ({scope}): {t['rows']:,} rows in {t['hours']} hours = "
+            f"{t['counted_rows']:,} counted ({t['counted_hours']} hours) + "
+            f"{t['excluded_rows']:,} excluded"
+        )
+        say(f"  {'clause':<75} {'fails rows/hours':>17} {'alone rows/hours':>17}")
+        for c in t["clauses"]:
+            say(
+                f"  {c['clause']:<75} {c['fails_rows']:>10,}/{c['fails_hours']:<6} "
+                f"{c['alone_rows']:>10,}/{c['alone_hours']:<6}"
+            )
+    return table
+
+
+def coverage(con, runs, hours, notes):
+    """Every shadow-day hour with idea rows is in the paper record and covered by a successful
+    score_paper run; otherwise the week cannot be judged yet."""
+    covered = set()
+    for r in runs:
+        if r["task"] != "score_paper" or r["status"] != "success" or "first_hour" not in r["d"]:
+            continue
+        first = datetime.fromisoformat(r["d"]["first_hour"])
+        last = datetime.fromisoformat(r["d"]["last_hour"])
+        waiting = {datetime.fromisoformat(w) for w in r["d"].get("waiting", [])}
+        covered |= {h for h in hours if first <= h <= last and h not in waiting}
+    lo, hi = gate.ts(hours[0]), gate.ts(hours[-1])
+    mart = dict(
+        con.sql(
+            "select snapshot_at, count(*) from market_snapshot where policy_id = 'casual-v1' and "
+            f"is_idea and snapshot_at between {lo} and {hi} group by 1"
+        ).fetchall()
+    )
+    rec = dict(
+        con.sql(
+            "select snapshot_at, count(*) from paper_record where policy_id = 'casual-v1' and "
+            f"scorer_version = 'paper-v1' and snapshot_at between {lo} and {hi} group by 1"
+        ).fetchall()
+    )
+    no_ideas = [h for h in hours if h not in mart]
+    unscored = [h for h in hours if h in mart and (h not in rec or h not in covered)]
+    differ = [h for h in hours if h in mart and h in rec and mart[h] != rec[h]]
+    for h in no_ideas:
+        warn(notes, f"hour {iso(h)} has no casual-v1 idea rows in the mart")
+    for h in differ:
+        warn(notes, f"hour {iso(h)}: {mart[h]} idea rows in the mart, {rec[h]} in the record")
+    say(
+        f"coverage: {len(hours)} shadow-day hours, {len(mart)} with idea rows, "
+        f"{len(hours) - len(no_ideas) - len(unscored)} scored and covered by score_paper"
+    )
+    if unscored:
+        raise Refused(
+            f"{len(unscored)} shadow-day hours are not yet scored or not covered by a score_paper "
+            f"run (first {iso(unscored[0])}): the week cannot be judged yet"
+        )
+    return {"hours": len(hours), "with_ideas": len(mart), "no_ideas": [iso(h) for h in no_ideas]}
+
+
+# --- check (a) ---------------------------------------------------------------------------------
+
+
+def check_a1(con, runs, hours):
+    """(a)1: at least 95% of the published hours of the shadow days are logged."""
+    hs = set(hours)
+    published = {
+        r["interval_end"] for r in runs if r["task"] == "publish" and r["status"] == "success"
+    } & hs
+    logged = {h for (h,) in con.sql("select distinct snapshot_at from counted").fetchall()} & hs
+    share = len(published & logged) / len(published) if published else None
+    out = {
+        "published_hours": len(published),
+        "logged_published_hours": len(published & logged),
+        "share": round(share, 4) if share is not None else None,
+        "logged_hours_not_published": sorted(iso(h) for h in logged - published),
+        "published_hours_not_logged": sorted(iso(h) for h in published - logged),
+        "pass": share is not None and share >= LOGGED_SHARE,
+    }
+    say(
+        f"(a)1 logged hours: {out['logged_published_hours']} of {out['published_hours']} published "
+        f"hours = {out['share']} (needs >= {LOGGED_SHARE}): {'PASS' if out['pass'] else 'FAIL'}"
+    )
+    if out["published_hours_not_logged"]:
+        say(f"  published, not logged: {', '.join(out['published_hours_not_logged'])}")
+    return out
+
+
+def holds(runs):
+    """Each run with a shadow row: its hold (ADR text in (a)2), with what it was built from."""
+    hourly = {}
+    for r in runs:
+        if r["task"] == "hourly":
+            hourly.setdefault((r["run_id"], r["interval_end"]), []).append(r)
+    out = []
+    for s in runs:
+        if s["task"] != "shadow_casual_v2":
+            continue
+        hs = hourly.get((s["run_id"], s["interval_end"]), [])
+        if len(hs) != 1:
+            continue  # reported by the traps
+        h = hs[0]
+        start = max(next_slot(h["started_at"]), s["started_at"])
+        hold = h["finished_at"] - start
+        out.append(
+            {
+                "run_id": s["run_id"],
+                "hour": s["interval_end"],
+                "orchestrator": s["orchestrator"],
+                "run_start": h["started_at"],
+                "shadow_start": s["started_at"],
+                "run_end": h["finished_at"],
+                "hold": max(hold, timedelta(0)),
+            }
+        )
+    return out
+
+
+def first_runs(runs):
+    """Hour end -> (first publish time, the start of the run that first published it)."""
+    pub = [r for r in runs if r["task"] == "publish" and r["status"] == "success"]
+    first = ops.first_publish_times(pub)
+    starts = {
+        (r["run_id"], r["interval_end"]): r["started_at"] for r in runs if r["task"] == "hourly"
+    }
+    out = {}
+    for r in pub:
+        h = r["interval_end"]
+        if r["finished_at"] == first[h] and h not in out:
+            out[h] = (first[h], starts.get((r["run_id"], h)), r["run_id"])
+    return out
+
+
+def check_a2(runs, hours, before):
+    """(a)2: no hold over 4 minutes, and no AT4 miss next to a run with a hold."""
+    hs = set(hours)
+    all_holds = holds(runs)
+    week = [x for x in all_holds if x["hour"] in hs]
+    long = [x for x in week if x["hold"] > HOLD_MAX]
+    held = [x for x in all_holds if x["hold"] > timedelta(0)]
+    firsts = first_runs(runs)
+    late, blamed, notes = [], [], []
+    for h in hours:
+        fp = firsts.get(h)
+        if fp is not None and fp[0] - h <= ops.ON_TIME:
+            continue
+        if fp is None:
+            anchor, kind = h + ops.ON_TIME, "never published"
+        elif fp[1] is None:
+            anchor, kind = fp[0], "published by a run with no hourly row (its publish time used)"
+            notes.append(f"{iso(h)}: {kind}")
+        else:
+            anchor, kind = fp[1], f"first published {secs(fp[0] - h)} s after its end"
+        near = [x for x in held if anchor - BEFORE <= x["run_end"] <= anchor]
+        late.append({"hour": iso(h), "kind": kind, "anchor": iso(anchor), "held_by": len(near)})
+        for x in near:
+            blamed.append(
+                {"late_hour": iso(h), "run_id": x["run_id"], "run_end": iso(x["run_end"])}
+            )
+
+    def period(hrs):
+        first_pub = {h: f[0] for h, f in firsts.items()}
+        fresh = ops.freshness(hrs, first_pub)
+        delays = [secs(first_pub[h] - h) for h in hrs if h in first_pub]
+        to_pub = [secs(firsts[h][0] - firsts[h][1]) for h in hrs if h in firsts and firsts[h][1]]
+        return {
+            **fresh,
+            "median_publish_delay_s": median(delays),
+            "median_run_start_to_publish_s": median(to_pub),
+        }
+
+    durations = {}
+    for name, keep in (("all", lambda r: True), ("logging", lambda r: logged_value(r["d"]))):
+        ds = [
+            secs(r["finished_at"] - r["started_at"])
+            for r in runs
+            if r["task"] == "shadow_casual_v2" and r["interval_end"] in hs and keep(r)
+        ]
+        durations[name] = {
+            "rows": len(ds),
+            "median_s": median(ds),
+            "p95_s": p95(ds),
+            "max_s": max(ds, default=None),
+        }
+    out = {
+        "runs_with_a_shadow_row": len(week),
+        "runs_with_a_hold": sum(x["hold"] > timedelta(0) for x in week),
+        "longest_hold_s": secs(max((x["hold"] for x in week), default=timedelta(0))),
+        "holds": [
+            {
+                **{
+                    k: iso(v) if isinstance(v, datetime) else v for k, v in x.items() if k != "hold"
+                },
+                "hold_s": secs(x["hold"]),
+            }
+            for x in week
+            if x["hold"] > timedelta(0)
+        ],
+        "holds_over_4_min": len(long),
+        "late_hours": late,
+        "late_hours_next_to_a_hold": blamed,
+        "pass": not long and not blamed,
+        "reported": {
+            "shadow_days": period(hours),
+            "seven_days_before": period(before),
+            "shadow_task_duration": durations,
+        },
+        "notes": notes,
+    }
+    say(
+        f"(a)2 holds: {out['runs_with_a_hold']} of {out['runs_with_a_shadow_row']} runs held the "
+        f"next slot, longest {out['longest_hold_s']} s, {len(long)} over 4 min; {len(late)} hours "
+        f"missed AT4, {len(blamed)} next to a hold: {'PASS' if out['pass'] else 'FAIL'}"
+    )
+    for x in out["holds"]:
+        say(f"  hold {x['hold_s']} s: {x['run_id']} ({x['orchestrator']}) for {x['hour']}")
+    for x in late:
+        say(
+            f"  AT4 miss {x['hour']}: {x['kind']}; holding runs ended in the 10 min before: "
+            f"{x['held_by']}"
+        )
+    for k, v in out["reported"].items():
+        say(f"  reported, {k}: {json.dumps(v)}")
+    return out
+
+
+# --- judge -------------------------------------------------------------------------------------
+
+
+def judge(cache, commits, model_path, out_dir, days=DAYS):
+    cache, out_dir = Path(cache), Path(out_dir)
+    notes = []
+    model = shadow.load_model(Path(model_path))
+    view, query, sha = registered_sql()
+    if model["sha256"] != sha or model["model_version"] != REGISTERED_VERSION:
+        raise Refused(f"{model_path}: SHA-256 {model['sha256']}, not the registered artefact")
+    if f'cron: "{CRON}"' not in WORKFLOW.read_text():
+        raise Refused(f"{WORKFLOW.name} no longer runs at {CRON}: the slots of (a)2 moved")
+    shas = main_commits(commits)
+    say(f"model {model['model_version']} sha256 {sha}", f"main commits: {len(shas)}")
+    for s in shas:
+        say(f"  {s}")
+    con, pull = load(cache)
+    con.sql("create table main_commits (sha varchar)")
+    con.executemany("insert into main_commits values (?)", [(s,) for s in shas])
+    runs = runs_of(con)
+    trap = traps(con, runs, shas, notes)
+
+    con.sql(view)
+    first = con.sql(query).fetchone()[0]
+    counted = con.sql("select count(*) from counted").fetchone()[0]
+    if first is None or not counted:
+        raise Refused("no row counts: no counted shadow row, so no shadow days")
+    con.sql("set TimeZone = 'Australia/Sydney'")
+    con.sql(view)
+    sydney = con.sql(query).fetchone()[0]
+    con.sql("set TimeZone = 'UTC'")
+    con.sql(view)
+    if sydney != first:
+        raise Refused(f"the first shadow day is {sydney} under Sydney's time, {first} under UTC")
+    if first.hour or first.minute or first.second or first.microsecond:
+        raise Refused(f"first_shadow_day {first} is not a UTC midnight")
+    lo, hi = first, first + days * DAY
+    hours = [lo + k * HOUR for k in range(24 * days)]
+    before = [lo - 7 * DAY + k * HOUR for k in range(24 * 7)]
+    say(
+        f"first shadow day {iso(first)}; shadow days {lo.date()} to {(hi - DAY).date()} "
+        f"({len(hours)} hours){'' if days == DAYS else ' REHEARSAL: --days is not 7'}"
+    )
+    pulled = datetime.fromisoformat(pull["pulled_at"])
+    if pulled.tzinfo is None:
+        raise Refused("pull.json's pulled_at has no time zone")
+    say(f"  pulled {secs(pulled - hours[-1]) / 3600:.1f} hours after the last shadow-day hour")
+    if pulled < hours[-1] + ops.ON_TIME:
+        raise Refused("pulled before the last shadow-day hour's 45-minute deadline")
+    link = link_counted(con, runs, shas, notes)
+    excl = exclusion(con, view, sha, lo, hi)
+    cover = coverage(con, runs, hours, notes)
+    a1 = check_a1(con, runs, hours)
+    a2 = check_a2(runs, hours, before)
+    passed = a1["pass"] and a2["pass"]
+    result = {
+        "registered_verdict": days == DAYS,
+        "rehearsal": days != DAYS,
+        "pull": pull,
+        "model": {"version": model["model_version"], "sha256": sha},
+        "main_commits": shas,
+        "first_shadow_day": iso(first),
+        "shadow_days": [iso(lo + k * DAY) for k in range(days)],
+        "counted_rows": counted,
+        "traps": {**trap, **link},
+        "exclusion": excl,
+        "coverage": cover,
+        "a1": a1,
+        "a2": a2,
+        "b": "not built yet",
+        "c": "not built yet",
+        "a_pass": passed,
+        "verdict": "incomplete: (b) and (c) are not built yet",
+        "warnings": notes,
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "shadow_verdict.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
+    say(
+        f"(a): {'PASS' if passed else 'FAIL'}; verdict: {result['verdict']}"
+        f"{'' if days == DAYS else ' (REHEARSAL, not the registered verdict)'}; "
+        f"{len(notes)} warnings; written {out_dir / 'shadow_verdict.json'}"
+    )
+    return result
+
+
+# --- selftest: synthetic fixtures through the code's own writers -------------------------------
+
+ST_SHA = "49a4590e388b1892da0b2ee061fe18ec5d141fa168373350c291101da1a95ca4"
+MAIN = ["a" * 40, "b" * 40]
+BRANCH = "c" * 40
+T0 = datetime(2026, 12, 20, 18, tzinfo=UTC)  # first hour; the first shadow day is 21 December
+LAST = datetime(2026, 12, 24, 0, tzinfo=UTC)  # covers the record of 22 December's hours
+
+
+def st_world():
+    """Hourly runs from T0 to LAST shaped as tasks.hourly writes them, three ideas an hour, a
+    record row per idea, a manifest bucket and a price per 5 minutes of one hour, and three
+    shadow rows for every hour."""
+    runs, rows, ideas, record = [], [], [], []
+    h, n = T0, 0
+    while h <= LAST:
+        n += 1
+        rid = f"gha-{n}-1"
+        s0 = h + timedelta(minutes=10, seconds=1)
+
+        def run(task, start, end, detail, status="success", rid=rid, h=h, n=n):
+            runs.append(
+                {
+                    "run_id": rid,
+                    "task": task,
+                    "interval_start": h - HOUR,
+                    "interval_end": h,
+                    "started_at": start,
+                    "finished_at": end,
+                    "status": status,
+                    "detail": detail,
+                    "code_version": MAIN[n % 2],
+                    "orchestrator": "github-actions",
+                }
+            )
+
+        run("publish", h + timedelta(minutes=8), h + timedelta(minutes=9), {"deployed": True})
+        p = h - timedelta(hours=25)
+        run(
+            "score_paper",
+            h + timedelta(minutes=9),
+            s0,
+            {
+                "hours_scored": 1,
+                "ideas_scored": 3,
+                "first_hour": iso(p),
+                "last_hour": iso(p),
+                "waiting": [],
+                "deferred": 0,
+            },
+        )
+        run(
+            "shadow_casual_v2",
+            s0,
+            s0 + timedelta(seconds=30),
+            {"hour": iso(h), "logged": 3, "model_version": REGISTERED_VERSION},
+        )
+        run(
+            "hourly",
+            h + timedelta(minutes=7),
+            s0 + timedelta(seconds=31),
+            {"failed_task": None, "missed_hour": None, "deferred": [], "commits": []},
+        )
+        for item in (1, 2, 3):
+            ideas.append(
+                {
+                    "snapshot_at": h,
+                    "snapshot_date": h.date(),
+                    "item_id": item,
+                    "policy_id": "casual-v1",
+                    "is_idea": True,
+                    "idea_rank": item,
+                }
+            )
+            record.append(
+                {
+                    "snapshot_at": h,
+                    "snapshot_date": h.date(),
+                    "item_id": item,
+                    "policy_id": "casual-v1",
+                    "scorer_version": "paper-v1",
+                    "horizon": h + timedelta(hours=24, minutes=15),
+                    "outage_buckets": 0,
+                }
+            )
+            rows.append(
+                {
+                    "snapshot_at": h,
+                    "snapshot_date": h.date(),
+                    "item_id": item,
+                    "idea_rank": item,
+                    "p_model": 0.5,
+                    "p_baseline": 0.5,
+                    "loss_size": 1.0,
+                    "score": 1.0,
+                    "candidate_rank": item,
+                    "model_version": REGISTERED_VERSION,
+                    "artefact_sha256": ST_SHA,
+                    "logged_at": s0 + timedelta(seconds=0.1),
+                }
+            )
+        h += HOUR
+    buckets = [
+        {
+            "bucket_start": T0 + k * timedelta(minutes=5),
+            "bucket_date": T0.date(),
+            "item_count": 1,
+            "trailing_median_items": 1.0,
+            "status": "ok",
+            "regime_id": "x",
+            "raw_key": "k",
+            "raw_sha256": "x",
+            "fetched_at": T0 + (k + 1) * timedelta(minutes=5) + timedelta(minutes=3),
+        }
+        for k in range(12)
+    ]
+    prices = [
+        {
+            **{k: b[k] for k in ("bucket_start", "bucket_date")},
+            "item_id": 1,
+            "avg_high_price": 2.0,
+            "high_volume": 1,
+            "avg_low_price": 1.0,
+            "low_volume": 1,
+            "regime_id": "x",
+            "raw_sha256": "x",
+        }
+        for b in buckets
+    ]
+    return {
+        "runs": runs,
+        "rows": rows,
+        "ideas": ideas,
+        "record": record,
+        "buckets": buckets,
+        "prices": prices,
+    }
+
+
+def st_write(w, root):
+    """Write the world through a local Lake as the code does, then pull it as paper.pull does:
+    each table read whole (partition columns included) into one parquet file, plus pull.json."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from deltalake import DeltaTable
+
+    from ge_intel.build import SNAPSHOT
+    from ge_intel.lake import Lake
+    from ge_intel.objects import LocalStore
+    from ge_intel.paper import RECORD
+
+    lake = Lake(root=str(root / "lake"), store=LocalStore(root / "lake"))
+    ops.flush(lake, w["runs"])
+    lake.write(
+        shadow.TABLE,
+        pa.Table.from_pylist(w["rows"], schema=shadow.SCHEMA),
+        mode="append",
+        partition_by=["snapshot_date"],
+    )
+    ts, day = pa.timestamp("us", tz="UTC"), pa.date32()
+    key = [("snapshot_at", ts), ("snapshot_date", day), ("item_id", pa.int32())]
+    key += [("policy_id", pa.string())]
+    ideas = pa.schema([*key, ("is_idea", pa.bool_()), ("idea_rank", pa.int64())])
+    record = pa.schema(
+        [*key, ("scorer_version", pa.string()), ("horizon", ts), ("outage_buckets", pa.int32())]
+    )
+    lake.write(SNAPSHOT, pa.Table.from_pylist(w["ideas"], ideas), partition_by=["snapshot_date"])
+    lake.write(RECORD, pa.Table.from_pylist(w["record"], record), partition_by=["snapshot_date"])
+    lake.write(
+        ingest.BUCKETS,
+        pa.Table.from_pylist(w["buckets"], ingest.BUCKETS_SCHEMA),
+        partition_by=["bucket_date"],
+    )
+    lake.write(
+        ingest.PRICES,
+        pa.Table.from_pylist(w["prices"], ingest.PRICES_SCHEMA),
+        partition_by=["bucket_date"],
+    )
+    cache = root / "cache"
+    cache.mkdir()
+    tables = {}
+    for name in TABLES:
+        dt = DeltaTable(lake.uri(name))
+        table = dt.to_pyarrow_table(filters=[("is_idea", "=", True)] if name == SNAPSHOT else None)
+        f = cache / f"{name.replace('/', '__')}.parquet"
+        pq.write_table(table, f)
+        tables[name] = {
+            "version": dt.version(),
+            "files": len(dt.file_uris()),
+            "rows": table.num_rows,
+            "sha256": gate.sha256(f),
+        }
+    pull = {"pulled_at": iso(datetime(2026, 12, 24, 3, tzinfo=UTC)), "tables": tables}
+    (cache / "pull.json").write_text(json.dumps(pull))
+    (root / "main.txt").write_text("\n".join(MAIN) + "\n")
+    return cache
+
+
+def st_judge(w, days=2):
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        cache = st_write(w, root)
+        return judge(cache, root / "main.txt", shadow.MODEL, root / "out", days=days)
+
+
+def st_runs_of(w, h, task):
+    return [r for r in w["runs"] if r["interval_end"] == h and r["task"] == task]
+
+
+def selftest():
+    import copy
+
+    fails = []
+
+    def check(name, cond):
+        say(f"SELFTEST {'ok  ' if cond else 'FAIL'} {name}")
+        if not cond:
+            fails.append(name)
+
+    # The slot rule.
+    t = datetime(2026, 12, 21, 10, tzinfo=UTC)
+    m = timedelta(minutes=1)
+    check("slot after :03 is :06", next_slot(t + 3 * m) == t + 6 * m)
+    check("slot after :07 is :26", next_slot(t + 7 * m) == t + 26 * m)
+    check("slot after :27 is next hour's :06", next_slot(t + 27 * m) == t + 66 * m)
+    check("slot after exactly :06:00 is :26", next_slot(t + 6 * m) == t + 26 * m)
+
+    # The counted view's clauses, one fault an hour on the first shadow day.
+    w = st_world()
+    d1 = datetime(2026, 12, 21, tzinfo=UTC)
+    x = {k: d1 + k * HOUR for k in range(1, 14)}
+    for r in w["rows"]:
+        if r["snapshot_at"] == x[1]:
+            r["artefact_sha256"] = "0" * 64  # another artefact
+        if r["snapshot_at"] == x[2]:
+            r["logged_at"] = x[2] + HOUR  # exactly an hour late: not within the hour
+        if r["snapshot_at"] == x[12]:
+            r["logged_at"] = x[12] + HOUR - timedelta(microseconds=1)  # just inside
+    # x[2] and x[12]: shadows that started late in their run, so the run held the next slot.
+    for k, start in ((2, HOUR - timedelta(seconds=1)), (12, HOUR - m)):
+        st_runs_of(w, x[k], "shadow_casual_v2")[0]["started_at"] = x[k] + start
+        st_runs_of(w, x[k], "shadow_casual_v2")[0]["finished_at"] = x[k] + HOUR + m
+        st_runs_of(w, x[k], "hourly")[0]["finished_at"] = x[k] + HOUR + 2 * m
+    sr = {k: st_runs_of(w, x[k], "shadow_casual_v2")[0] for k in range(3, 11)}
+    sr[3]["status"], sr[3]["detail"] = "failed", {"error": "RuntimeError: x", "logged": 3}
+    sr[4]["detail"] = {"hour": iso(x[4]), "logged": 0, "reason": "already logged"}
+    sr[5]["orchestrator"] = "local"
+    sr[6]["code_version"] = MAIN[0][:7]  # a short SHA
+    sr[7]["code_version"] = BRANCH  # a branch dispatch
+    sr[8]["task"] = "shadow_casual_v1"  # no shadow_casual_v2 row for the hour
+    sr[9]["detail"] = {"unavailable": "TimeoutError('no answer within 180 s; stopped')"}
+    sr[10]["detail"] = {"hour": iso(x[10]), "logged": 5, "model_version": REGISTERED_VERSION}
+    w["rows"] = [r for r in w["rows"] if r["snapshot_at"] != x[9]]  # unavailable: no rows
+    res = st_judge(copy.deepcopy(w))
+    cl = {c["clause"]: c for c in res["exclusion"]["shadow_days"]["clauses"]}
+    alone = {k: v["alone_hours"] for k, v in cl.items()}
+    check("artefact_sha256 excludes the other artefact's hour alone", alone["artefact_sha256"] == 1)
+    check("a logged_at exactly an hour late is excluded", alone["logged_at within the hour"] == 1)
+    check(
+        "the exists excludes failed, logged 0, local, short SHA, branch and no-row hours",
+        alone["exists (any run row)"] == 6,
+    )
+    check(
+        "task clause alone excludes the hour with no shadow_casual_v2 row",
+        alone["exists: r.task = 'shadow_casual_v2'"] == 1,
+    )
+    check("status clause alone excludes the failed run", alone["exists: r.status = 'success'"] == 1)
+    check(
+        "interval_end alone lets every one-off fault in",
+        alone["exists: r.interval_end = s.snapshot_at"] == 6,
+    )
+    check(
+        "logged alone excludes logged 0 and the failed run's logged 3 is not enough",
+        alone[f"exists: {RUN_CLAUSES[3]}"] == 1,
+    )
+    check(
+        "orchestrator alone excludes the local run",
+        alone["exists: r.orchestrator = 'github-actions'"] == 1,
+    )
+    check(
+        "code_version alone excludes the short SHA and the branch",
+        alone[f"exists: {RUN_CLAUSES[5]}"] == 2,
+    )
+    fh = {k: v["fails_hours"] for k, v in cl.items()}
+    check(
+        "fails: x8 (no shadow row) fails every run clause but interval_end, with failed x3, "
+        "logged 0 x4, local x5, short SHA and branch x6 x7",
+        [fh[f"exists: {c}"] for c in RUN_CLAUSES] == [1, 2, 0, 2, 2, 3],
+    )
+    ex = res["exclusion"]["shadow_days"]
+    check(
+        "rows reconcile: total = counted + excluded",
+        ex["rows"] == ex["counted_rows"] + ex["excluded_rows"],
+    )
+    check(
+        "the short SHA is diagnosed",
+        any(s["code"] == MAIN[0][:7] for s in res["traps"]["short_code_versions"]),
+    )
+    check(
+        "a counted hour whose rows differ from its run's logged is flagged",
+        iso(x[10]) in res["traps"]["link_faults"],
+    )
+    check(
+        "a logged_at a microsecond inside the hour counts",
+        iso(x[12]) not in res["a1"]["published_hours_not_logged"],
+    )
+    check("first shadow day is 21 December", res["first_shadow_day"] == "2026-12-21T00:00:00Z")
+    check(
+        "(a)1 counts 48 published hours, 9 not logged",
+        res["a1"]["published_hours"] == 48 and len(res["a1"]["published_hours_not_logged"]) == 9,
+    )
+    check("(a)1 fails at 39 of 48", not res["a1"]["pass"])
+    check(
+        "the x[2] run held the next slot", any(h["hour"] == iso(x[2]) for h in res["a2"]["holds"])
+    )
+
+    # A zero count refuses.
+    z = copy.deepcopy(st_world())
+    for r in z["rows"]:
+        r["artefact_sha256"] = "0" * 64
+    check("no counted row refuses", refuses(lambda: st_judge(z), "no row counts"))
+    # A naive timestamp refuses.
+    check("a naive logged_at refuses", refuses(lambda: st_naive(st_world()), "time zone"))
+    # An unscored shadow-day hour refuses.
+    u = copy.deepcopy(st_world())
+    gone = d1 + 30 * HOUR + timedelta(hours=25)
+    u["runs"] = [
+        r for r in u["runs"] if not (r["task"] == "score_paper" and r["interval_end"] == gone)
+    ]
+    check("an unscored shadow-day hour refuses", refuses(lambda: st_judge(u), "not yet scored"))
+    # A short SHA in the main-commits file refuses.
+    check("a short SHA in FILE refuses", refuses(lambda: st_short_file(st_world()), "40-hex"))
+
+    # (a)2 on constructed runs.
+    h = datetime(2026, 12, 21, 10, tzinfo=UTC)
+
+    def a2_runs(items):
+        out = []
+        for rid, hour, start, sh_start, end, pub in items:
+
+            def row(task, s, e, hour=hour, rid=rid):
+                return {
+                    "run_id": rid,
+                    "task": task,
+                    "interval_end": hour,
+                    "started_at": s,
+                    "finished_at": e,
+                    "status": "success",
+                    "d": {"logged": 1},
+                    "orchestrator": "github-actions",
+                }
+
+            out.append(row("hourly", start, end))
+            if sh_start:
+                out.append(row("shadow_casual_v2", sh_start, end - timedelta(seconds=1)))
+            if pub:
+                out.append(row("publish", start + m, pub))
+        return out
+
+    base = [("r1", h, h + 7 * m, h + 12 * m, h + 13 * m, h + 9 * m)]
+    r = check_a2(a2_runs(base), [h], [])
+    check(
+        "a run ending before the next slot holds nothing", r["runs_with_a_hold"] == 0 and r["pass"]
+    )
+    long_run = [("r1", h, h + 7 * m, h + 21 * m, h + 31 * m, h + 9 * m)]
+    r = check_a2(a2_runs(long_run), [h], [])
+    check("a hold of 5 min (from :26) fails", r["holds_over_4_min"] == 1 and not r["pass"])
+    r = check_a2(a2_runs([("r1", h, h + 7 * m, h + 21 * m, h + 29 * m, h + 9 * m)]), [h], [])
+    check("a hold of 3 min passes", r["longest_hold_s"] == 180 and r["pass"])
+    late = h + HOUR
+    held = [
+        ("r0", h, h + 7 * m, h + 25 * m, h + 28 * m, h + 9 * m),
+        ("r1", late, late + 47 * m - 10 * m + 2 * m, None, late + 47 * m, None),
+        ("r2", late, late + 47 * m, late + 48 * m, late + 50 * m, late + 49 * m),
+    ]
+    r = check_a2(a2_runs(held), [h, late], [])
+    check("an AT4 miss with no holding run near it passes", len(r["late_hours"]) == 1 and r["pass"])
+    # r0 (hour h, itself late) starts at late+20, its shadow at late+38: a 2 min hold.
+    held[0] = ("r0", h, late + 20 * m, late + 38 * m, late + 40 * m, late + 21 * m)
+    r = check_a2(a2_runs(held), [h, late], [])
+    check(
+        "an AT4 miss after a run that held and ended 7 min before the publishing run fails",
+        r["holds_over_4_min"] == 0 and len(r["late_hours_next_to_a_hold"]) == 1 and not r["pass"],
+    )
+    held[0] = ("r0", h, late + 20 * m, late + 34 * m, late + 36 * m, late + 21 * m)
+    r = check_a2(a2_runs(held), [h, late], [])
+    check(
+        "a holding run that ended 11 min before passes",
+        r["longest_hold_s"] == 120 and not r["late_hours_next_to_a_hold"] and r["pass"],
+    )
+    never = [("r0", h, late + 20 * m, late + 38 * m, late + 40 * m, late + 21 * m)]
+    r = check_a2(a2_runs(never), [late], [])
+    check(
+        "a never-published hour with a hold ending 5 min before its deadline fails",
+        r["late_hours"][0]["kind"] == "never published" and not r["pass"],
+    )
+    r = check_a2(a2_runs([]), [late], [])
+    check("a never-published hour with no hold near it passes (a1 counts it)", r["pass"])
+    r = check_a2(a2_runs(base), [h], [])
+    check(
+        "AT4 share and delays are reported",
+        r["reported"]["shadow_days"]["share_on_time"] == 1.0
+        and r["reported"]["shadow_days"]["median_publish_delay_s"] == 540.0
+        and r["reported"]["shadow_days"]["median_run_start_to_publish_s"] == 120.0,
+    )
+    say(f"SELFTEST {'passed' if not fails else 'FAILED: ' + ', '.join(fails)}")
+    return 0 if not fails else 1
+
+
+def refuses(fn, text):
+    try:
+        fn()
+    except Refused as exc:
+        return text in str(exc)
+    return False
+
+
+def st_naive(w):
+    import pyarrow.parquet as pq
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        cache = st_write(w, root)
+        f = cache / "gold__shadow_scores.parquet"
+        t = pq.read_table(f)
+        i = t.schema.get_field_index("logged_at")
+        t = t.set_column(i, "logged_at", t["logged_at"].cast("timestamp[us]"))
+        pq.write_table(t, f)
+        pull = json.loads((cache / "pull.json").read_text())
+        pull["tables"][shadow.TABLE]["sha256"] = gate.sha256(f)
+        (cache / "pull.json").write_text(json.dumps(pull))
+        return judge(cache, root / "main.txt", shadow.MODEL, root / "out", days=2)
+
+
+def st_short_file(w):
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        cache = st_write(w, root)
+        (root / "main.txt").write_text(MAIN[0][:7] + "\n")
+        return judge(cache, root / "main.txt", shadow.MODEL, root / "out", days=2)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    j = sub.add_parser("judge")
+    j.add_argument("--cache", required=True, type=Path)
+    j.add_argument("--main-commits", required=True, type=Path)
+    j.add_argument("--model", required=True, type=Path)
+    j.add_argument("--out", required=True, type=Path)
+    j.add_argument("--days", type=int, default=DAYS)
+    sub.add_parser("selftest")
+    args = ap.parse_args()
+    if args.cmd == "selftest":
+        return selftest()
+    try:
+        result = judge(args.cache, args.main_commits, args.model, args.out, args.days)
+    except Refused as exc:
+        say(f"REFUSED: {exc}", "No verdict: fix the input or wait, then run again.")
+        return 2
+    return 0 if result["a_pass"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
