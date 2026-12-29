@@ -2,14 +2,16 @@
 gap-fill window (ADR-0018): years of history in the live manifest, or a long pause, must never
 turn the hourly run into a backfill."""
 
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 
 import pyarrow as pa
+import pytest
 from conftest import FIXTURE_END, FixtureTransport, make_context
 
 from ge_intel import cli, ingest, maintain, ops, tasks, wiki
-from ge_intel.timegrid import FIVE_MIN
+from ge_intel.timegrid import FIVE_MIN, HOUR, iso
 
 GAP_FILL = tasks.REGISTRY["ingest_5m"]
 
@@ -115,8 +117,6 @@ def _upstream_incomplete(ctx, start, end):
 
 def test_a_first_slot_wait_for_the_last_bucket_is_not_a_failure(lake_root, monkeypatch):
     """Three :06 runs on 24 November 2026 failed this way and the :26 runs published on time."""
-    import dataclasses
-
     task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=_upstream_incomplete)
     monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
     ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=7))  # the :06 run
@@ -131,8 +131,6 @@ def test_a_first_slot_wait_for_the_last_bucket_is_not_a_failure(lake_root, monke
 
 
 def test_the_same_wait_in_the_last_slot_is_a_failure(lake_root, monkeypatch):
-    import dataclasses
-
     task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=_upstream_incomplete)
     monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
     ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=27))  # the :26 run
@@ -156,8 +154,8 @@ def publish_row(hour):
 
 
 def test_the_next_first_slot_alerts_on_an_hour_that_never_went_live(lake_root):
-    """A waiting :06 run hands its hour to the :26 run; if that hour never goes live, the
-    next hour's :06 run fails, once, so the miss still alerts."""
+    """A waiting :06 run hands its hour to the :26 run; if that hour never goes live, the next
+    first-slot run names it in a `missed_hour` line and fails. No later run names it again."""
     before = FIXTURE_END - timedelta(hours=2)
     ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=7))
     ops.flush(ctx.lake, [publish_row(before)])  # live before; FIXTURE_END - 1 h never was
@@ -177,9 +175,151 @@ def test_no_missed_hour_before_the_pipeline_first_went_live(lake_root):
 
 
 def test_a_wait_for_an_hour_not_closed_yet_is_a_failure(lake_root, monkeypatch):
-    import dataclasses
-
     task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=_upstream_incomplete)
     monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
     ctx = make_context(lake_root, now=FIXTURE_END - timedelta(minutes=20))  # --end in the future
     assert tasks.hourly(ctx, FIXTURE_END) == 1
+
+
+class RustPanic(BaseException):
+    """What pyo3 raises for a panic inside delta-rs: not an Exception."""
+
+
+def _raises(exc):
+    def fn(ctx, start, end):
+        raise exc
+
+    return fn
+
+
+def events(capsys) -> list[dict]:
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+@pytest.mark.parametrize("stop", [RustPanic("unwrap on None"), KeyboardInterrupt(), SystemExit(1)])
+def test_a_task_stopped_by_a_panic_or_an_interrupt_is_recorded_as_failed(lake_root, stop):
+    """A success row would make later runs skip the task as complete, and a publish row would
+    count the hour as live, so no `missed_hour` line would follow."""
+    publish = dataclasses.replace(tasks.REGISTRY["publish"], fn=_raises(stop))
+    ctx = make_context(lake_root)
+    rows: list[dict] = []
+    with pytest.raises(type(stop)):
+        tasks.run_task(
+            ctx, "publish", FIXTURE_END - HOUR, FIXTURE_END, force=False, rows=rows,
+            registry={"publish": publish},
+        )  # fmt: skip
+    assert rows[0]["status"] == "failed"
+    assert rows[0]["detail"]["error"].startswith(type(stop).__name__)
+    ops.flush(ctx.lake, rows)
+    assert not ops.is_complete(ctx.lake, {}, "publish", FIXTURE_END - HOUR, FIXTURE_END)
+    assert ops.first_publish_times(ops.runs(ctx.lake, {})) == {}
+
+
+def test_a_panic_inside_a_task_fails_the_run(lake_root, monkeypatch):
+    task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=_raises(RustPanic("boom")))
+    monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
+    ctx = make_context(lake_root)
+    assert tasks.hourly(ctx, FIXTURE_END, only={"build_snapshot", "publish"}) == 1
+    runs = {r["task"]: r for r in ctx.lake.read(ops.TASK_RUNS).to_pylist()}
+    assert runs.keys() == {"build_snapshot", "hourly"}  # publish never started
+    assert runs["build_snapshot"]["status"] == runs["hourly"]["status"] == "failed"
+    assert json.loads(runs["hourly"]["detail"])["failed_task"] == "build_snapshot"
+
+
+def test_an_interrupt_stops_the_run_and_its_record_says_failed(lake_root, monkeypatch, capsys):
+    """A Ctrl+C at a terminal. A step timeout or cancel on GitHub's runner never reaches Python
+    this way: the runner signals only the step's shell, and SIGKILLs the rest at the job's end."""
+    task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=_raises(KeyboardInterrupt()))
+    monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
+    ctx = make_context(lake_root)
+    with pytest.raises(KeyboardInterrupt):
+        tasks.hourly(ctx, FIXTURE_END, only={"build_snapshot", "publish"})
+    runs = {r["task"]: r for r in ctx.lake.read(ops.TASK_RUNS).to_pylist()}
+    assert runs.keys() == {"build_snapshot", "hourly"}
+    assert runs["build_snapshot"]["status"] == runs["hourly"]["status"] == "failed"
+    assert json.loads(runs["hourly"]["detail"])["failed_task"] == "build_snapshot"
+    finished = events(capsys)[-1]
+    assert (finished["event"], finished["outcome"]) == ("run_finished", "failed")
+
+
+def test_a_failed_read_of_the_bucket_manifest_fails_the_run(lake_root, monkeypatch, capsys):
+    """The gap-fill task's interval comes from the manifest (`ingest.first_bucket`)."""
+
+    def unreadable(ctx):
+        raise OSError("manifest read failed")
+
+    monkeypatch.setattr(ingest, "first_bucket", unreadable)
+    ctx = make_context(lake_root)
+    assert tasks.hourly(ctx, FIXTURE_END, only={"ingest_5m", "publish"}) == 1
+    finished = events(capsys)[-1]
+    assert (finished["event"], finished["outcome"]) == ("run_finished", "failed")
+    assert finished["failed_task"] == "ingest_5m"
+    rows = ctx.lake.read(ops.TASK_RUNS).to_pylist()
+    assert [(r["task"], r["status"]) for r in rows] == [("hourly", "failed")]
+
+
+def missed(capsys) -> list[str]:
+    return [e["hour"] for e in events(capsys) if e["event"] == "missed_hour"]
+
+
+def _slow(ctx, start, end):
+    ctx.now.now += timedelta(minutes=25)  # the run's tasks end after 20 past
+
+
+@pytest.mark.parametrize("fn", [_slow, _raises(ValueError("broken"))], ids=["slow", "failed"])
+def test_a_first_slot_run_names_a_lost_hour_if_it_ends_late_or_fails(
+    lake_root, monkeypatch, capsys, fn
+):
+    """The slot is the run's, read when it starts: on 21 December no run for the hours ending
+    03:00 and 04:00 ended before 20 past, so nothing checked the hours before them. And a run
+    that fails for its own reason still names the lost hour."""
+    task = dataclasses.replace(tasks.REGISTRY["build_snapshot"], fn=fn)
+    monkeypatch.setitem(tasks.REGISTRY, "build_snapshot", task)
+    ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=7))
+    ops.flush(ctx.lake, [publish_row(FIXTURE_END - 2 * HOUR)])  # the hour after never went live
+    assert tasks.hourly(ctx, FIXTURE_END, only={"build_snapshot"}) == 1
+    assert missed(capsys) == [iso(FIXTURE_END - HOUR)]
+
+
+def hourly_row(hour, checked_through):
+    """The `hourly` row of a :06 run that checked the hours up to `checked_through`, then waited
+    on the hour ending `hour`."""
+    detail = {"checked_through": iso(checked_through)}
+    return {**publish_row(hour), "task": "hourly", "status": "waiting", "detail": detail}
+
+
+def test_the_next_first_slot_names_every_lost_hour_since_the_last_check(
+    lake_root, monkeypatch, capsys
+):
+    """The hour ending END - 2 h never went live: its :06 run waited and its :26 run did not
+    publish. The cost guard stopped the :06 run for END - 1 h, and the :26 run that published
+    END - 1 h is not in a first slot, so no run checked END - 2 h. The next first-slot run names
+    it, once, from the run log the guard read: the look-back reads nothing more from storage."""
+    ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=7))
+    ops.flush(
+        ctx.lake,
+        [
+            publish_row(FIXTURE_END - 3 * HOUR),
+            hourly_row(FIXTURE_END - 2 * HOUR, checked_through=FIXTURE_END - 3 * HOUR),
+            publish_row(FIXTURE_END - HOUR),
+        ],
+    )
+    cli.previous_run(ctx)  # the guard's read of the run log, before the run
+    reads = []
+    read = ctx.lake.read
+    monkeypatch.setattr(
+        ctx.lake, "read", lambda name, *a, **k: reads.append(name) or read(name, *a, **k)
+    )
+    assert tasks.hourly(ctx, FIXTURE_END, only={"none"}) == 1
+    assert missed(capsys) == [iso(FIXTURE_END - 2 * HOUR)]
+    assert reads == []
+    ctx.cache.clear()
+    assert tasks.hourly(ctx, FIXTURE_END, only={"none"}) == 0  # a second run in the slot
+    assert missed(capsys) == []
+
+
+def test_with_no_earlier_check_only_the_hour_before_is_checked(lake_root):
+    """The first run with the look-back does not name every hour lost since go-live."""
+    ctx = make_context(lake_root, now=FIXTURE_END + timedelta(minutes=7))
+    ops.flush(ctx.lake, [publish_row(FIXTURE_END - 3 * HOUR), publish_row(FIXTURE_END - HOUR)])
+    assert tasks.hourly(ctx, FIXTURE_END, only={"none"}) == 0  # END - 2 h was lost before
