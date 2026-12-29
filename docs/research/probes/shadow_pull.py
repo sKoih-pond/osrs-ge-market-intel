@@ -111,7 +111,8 @@ class Puller:
         self.out, self.max_a, self.max_b = out, max_a, max_b
         self.deadline, self.page_size = deadline, page_size
         self.secrets = tuple(secrets)
-        self.opener = urllib.request.build_opener(NoRedirect)
+        # No proxy, even a system one: only R2 sees the account's host.
+        self.opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
         out.mkdir(parents=True, exist_ok=True)
         self.ledger = out / "ledger.jsonl"
         self.counts: Counter = Counter()
@@ -179,6 +180,9 @@ class Puller:
                     with part.open("wb") as f:
                         shutil.copyfileobj(reply, f, 1 << 20)
                     got = part.stat().st_size
+                    length = reply.headers.get("Content-Length")
+                    if length is not None and got != int(length):  # a short body: retry
+                        raise http.client.IncompleteRead(b"", int(length) - got)
                     if size is not None and got != size:
                         raise Stop(2, f"{what}: {got} bytes arrived, the log says {size}")
                     os.replace(part, dest)
@@ -293,7 +297,8 @@ class Puller:
         base = root.resolve()
         for path, size in self.missing(root, files):
             dest = root / path
-            assert dest.resolve().is_relative_to(base), path
+            if not dest.resolve().is_relative_to(base):
+                raise Stop(2, f"unsafe path {path}")
             self.get("GetObject", f"{table}/{path}", dest=dest, size=size)
 
     def materialise(self, table: str, root: Path, filters, n_files: int) -> dict:
