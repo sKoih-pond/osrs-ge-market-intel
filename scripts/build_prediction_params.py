@@ -3,7 +3,7 @@
 Usage: python scripts/build_prediction_params.py <params.json> [<params version>]
 
 `<params.json>` is what the probe writes with `--params-out`
-(`docs/research/probes/prediction_baseline.py` on branch `research/prediction-baseline`). The
+(`docs/research/probes/prediction_baseline.py`). The
 version of 19 December 2026 came from the sealed copy of the record, scored to 18 December 07:00,
 by PROBE below; a new version updates PROBE with its own command.
 
@@ -56,7 +56,7 @@ def build(probe: dict, version: str, made_by: str) -> dict:
 def main() -> None:
     src = Path(sys.argv[1])
     version = sys.argv[2] if len(sys.argv) > 2 else "prediction-baseline-v1/2026-12-19"
-    made_by = f"{PROBE} (branch research/prediction-baseline), then "
+    made_by = f"{PROBE}, then "
     made_by += f"python scripts/build_prediction_params.py {src.name} {version}"
     doc = build(json.loads(src.read_text()), version, made_by)
     OUT.write_text(json.dumps(doc, indent=1) + "\n")

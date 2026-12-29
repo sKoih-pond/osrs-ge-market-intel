@@ -30,17 +30,10 @@ from ge_intel import history
 from ge_intel.lake import Lake
 from ge_intel.maintain import active_files
 
-COLUMNS = (
-    "bucket_start",
-    "bucket_month",
-    "item_id",
-    "avg_high_price",
-    "high_volume",
-    "avg_low_price",
-    "low_volume",
-    "regime_id",
-    "source",
-)
+# The DuckDB build's columns. The checks below name every column, so one that either build
+# drops still fails loudly, and one the DuckDB build adds fails the PySpark build's view until it
+# has it too.
+COLUMNS = tuple(history.PRICES_1H_SCHEMA.names)
 
 
 def connect(tmp: Path | None = None) -> duckdb.DuckDBPyConnection:
@@ -48,7 +41,7 @@ def connect(tmp: Path | None = None) -> duckdb.DuckDBPyConnection:
     con.execute("SET TimeZone = 'UTC'")
     if tmp is not None:
         tmp.mkdir(parents=True, exist_ok=True)
-        con.execute(f"SET temp_directory = '{str(tmp).replace(chr(39), chr(39) * 2)}'")
+        con.execute(f"SET temp_directory = '{history._q(tmp)}'")
     return con
 
 
@@ -62,7 +55,7 @@ def register_delta(con, name: str, uri: str, storage_options: dict | None = None
 def register_files(con, name: str, root: Path) -> None:
     """A view over a Delta table's data files copied as they are (partition values in the
     folder names, as Delta writes them)."""
-    glob = str(root / "**" / "*.parquet").replace("'", "''")
+    glob = history._q(root / "**" / "*.parquet")
     con.execute(
         f"""create or replace temp view {name} as select {", ".join(COLUMNS)}
         from read_parquet('{glob}', hive_partitioning = true,

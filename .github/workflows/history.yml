@@ -115,20 +115,6 @@ jobs:
       - name: Build history/ on the runner
         if: inputs.step != 'plan' && inputs.step != 'airflow'
         run: uv run ge-intel history build
-      # First downloads record the dump's file hashes in the pins file; they must be committed
-      # (a small PR), so they are shown here and in the run summary.
-      - name: Kaggle hashes recorded by this run
-        if: always() && inputs.step != 'plan' && inputs.step != 'airflow'
-        run: |
-          if ! git diff --quiet -- src/ge_intel/sources/; then
-            git diff -- src/ge_intel/sources/
-            {
-              echo "### Kaggle hashes recorded by this run: commit them"
-              echo '```diff'
-              git diff -- src/ge_intel/sources/
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
       # check-and-fill runs the month checks, then the fill, in one run: one dispatch carries
       # the job to the point of upload. A quarantined month is a result, not a failure; it
       # stays out of the upload and waits for a decision (plan, section 5.1).

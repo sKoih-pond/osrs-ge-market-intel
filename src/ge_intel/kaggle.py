@@ -2,12 +2,12 @@
 
 Every file is pinned by its listed size and SHA-256 in `sources/kaggle_osrs_ge_5m_v1.json`. A
 download streams to `<file>.part`, is checked against the pin and only then takes its real
-name, so a file under its real name is always a verified one. A pin without a SHA-256 is
-recorded by the first verified download (trust on first download; the month checks against
-the Wiki's `/1h` are what establish trust in the content), and again by any run that finds that
-download kept, as a runner's cache restores it (ADR-0020), until it is committed, after which a
-different file is refused. Files are fetched one at a time with a pause between them,
-never in parallel, and a re-run skips files already verified.
+name, so a file under its real name is always a verified one. Every pin carries its SHA-256: the
+README's from the start, the other 69 recorded by the first verified download and committed in
+PR #12 (the month checks against the Wiki's `/1h` are what establish trust in the content). A
+file that differs is refused, and so is a pins file with a hash missing. Files are fetched one
+at a time with a pause between them, never in parallel, and a re-run skips files already
+verified.
 """
 
 from __future__ import annotations
@@ -45,23 +45,21 @@ class PinMismatch(ValueError):
 class Pin:
     name: str  # path inside the dataset, e.g. prices_5m/year=2021/month=03/data.parquet
     bytes: int
-    sha256: str | None
+    sha256: str
 
 
 def load_pins(path: Path = PINS) -> list[Pin]:
     doc = json.loads(path.read_text())
     if doc["dataset"] != DATASET or doc["version"] != VERSION:
         raise ValueError(f"{path} pins {doc['dataset']} v{doc['version']}, not {SOURCE}")
-    return [Pin(f["name"], f["bytes"], f["sha256"]) for f in doc["files"]]
-
-
-def record_pins(found: dict[str, str], path: Path = PINS) -> None:
-    """Write first-download hashes into the pins file; never overwrites an existing pin."""
-    doc = json.loads(path.read_text())
-    for f in doc["files"]:
-        if f["name"] in found and f["sha256"] is None:
-            f["sha256"] = found[f["name"]]
-    path.write_text(json.dumps(doc, indent=2) + "\n")
+    files = doc["files"]
+    # Every hash is committed (PR #12), so a pin without one means a damaged pins file: refuse
+    # it here, plainly, rather than as a TypeError when check() formats its message.
+    if unpinned := [f["name"] for f in files if not f["sha256"]]:
+        raise ValueError(
+            f"{path}: {len(unpinned)} of {len(files)} pins without a SHA-256, e.g. {unpinned[0]}"
+        )
+    return [Pin(f["name"], f["bytes"], f["sha256"]) for f in files]
 
 
 def download_url(name: str) -> str:
@@ -84,7 +82,7 @@ def sha256_file(path: Path) -> str:
 
 
 def check(path: Path, pin: Pin, sha: str | None = None) -> str:
-    """The file's SHA-256 if it matches its pin (size always, hash once pinned)."""
+    """The file's SHA-256 if it matches its pin: size, Parquet markers, then hash."""
     size = path.stat().st_size
     if size != pin.bytes:
         raise PinMismatch(f"{pin.name}: {size:,} bytes, pinned {pin.bytes:,}")
@@ -95,7 +93,7 @@ def check(path: Path, pin: Pin, sha: str | None = None) -> str:
             if head != b"PAR1" or fh.read(4) != b"PAR1":
                 raise PinMismatch(f"{pin.name}: not a Parquet file")
     sha = sha or sha256_file(path)
-    if pin.sha256 is not None and sha != pin.sha256:
+    if sha != pin.sha256:
         raise PinMismatch(f"{pin.name}: SHA-256 {sha[:12]}…, pinned {pin.sha256[:12]}…")
     return sha
 
@@ -122,23 +120,19 @@ def download(
     *,
     dry_run: bool = False,
     pins: list[Pin] | None = None,
-    pins_path: Path = PINS,
     fetch: Fetch = urllib_fetch,
     sleep: Callable[[float], None] = time.sleep,
     pause_s: float = PAUSE_S,
 ) -> dict:
     """Fetch every pinned file not yet verified under `dest`. Dry run: report, send nothing."""
-    pins = pins if pins is not None else load_pins(pins_path)
+    pins = pins if pins is not None else load_pins()
     have, todo = [], []
-    recorded: dict[str, str] = {}
     for pin in pins:
         path = local_path(dest, pin.name)
         if path.exists():
             try:
-                sha = check(path, pin)
+                check(path, pin)
                 have.append(pin)
-                if pin.sha256 is None:  # a first download kept, e.g. in a runner's cache
-                    recorded[pin.name] = sha
                 continue
             except PinMismatch:
                 if dry_run:
@@ -152,7 +146,6 @@ def download(
         "files_verified": len(have),
         "files_to_download": len(todo),
         "bytes_to_download": sum(p.bytes for p in todo),
-        "unpinned_hashes": sum(p.sha256 is None for p in pins),
         "requests": len(todo),
     }
     if dry_run:
@@ -176,13 +169,9 @@ def download(
             _unzip_single(part)
             sha = None
         try:
-            sha = check(part, pin, sha)
+            check(part, pin, sha)
         except PinMismatch:
             part.unlink()
             raise
         part.replace(path)
-        if pin.sha256 is None:
-            recorded[pin.name] = sha
-    if recorded:
-        record_pins(recorded, pins_path)
-    return {**report, "downloaded": len(todo), "pins_recorded": len(recorded)}
+    return {**report, "downloaded": len(todo)}

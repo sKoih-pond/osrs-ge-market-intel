@@ -82,12 +82,10 @@ DUMP_COLUMNS = (
 MONTH_FILE = re.compile(r"prices_5m/year=(\d{4})/month=(\d{2})/data\.parquet")
 MEMORY_LIMIT = "2GB"
 
-# Planning figures for a dry run before the dump is on disk: the dump's README row count and
-# listed bytes, and the discovery report's hourly row count and bytes per row (2.2, 2.3).
+# Planning figures for a dry run with the dump on disk but not yet built: the dump's README row
+# count and listed bytes, and the discovery report's bytes per row (2.2).
 DUMP_ROWS, DUMP_BYTES = 876_754_705, 4_802_148_436
-HOURLY_ROWS_ESTIMATE = 145_000_000
 BYTES_PER_ROW = 9.9
-SEAM_ESTIMATE = 405  # 17 Oct 13:15 to 18 Oct 23:00 UTC, from the assessment's dump end
 # Spike S1: one batched delta-rs commit to R2 costs about 10 Class A and up to 50 Class B.
 OPS_PER_COMMIT = (10, 50)
 # M2 acceptance: storage at most 5 GB (the cost guard halts at 6 GB).
@@ -1094,25 +1092,22 @@ def upload(
 
 
 def plan(h: History) -> dict:
-    """What a full run would download, request and write, without doing any of it."""
+    """What a full run would download, request and write, without doing any of it. Without the
+    dump on disk (the workflow's plan step never restores it), only what it would download."""
     out: dict = {"download": kaggle.download(h.dump, dry_run=True, pins=h.pins)}
     try:
         out["build"] = build(h, dry_run=True)
     except NotReady as exc:
-        month_bytes = sum(p.bytes for p in h.month_pins().values())
-        out["build"] = {
-            "estimate": str(exc),
-            "dump_rows": round(month_bytes * DUMP_ROWS / DUMP_BYTES),
-            "hourly_rows": HOURLY_ROWS_ESTIMATE,
-            "missing_after_dump_end": SEAM_ESTIMATE,
-        }
+        # Nothing past the download can be counted without the dump: the Wiki requests depend
+        # on the responses `history pull` restored and on the gaps a build finds.
+        return {**out, "build": {"not_ready": str(exc)}}
     try:
         out["check_1h"] = check_1h(h, dry_run=True)
         out["fill"] = fill(h, dry_run=True)
         out["upload"] = upload(h, None, dry_run=True)
     except NotReady as exc:
         seam = out["build"]["missing_after_dump_end"]
-        gaps = out["build"].get("missing_buckets", seam) - seam
+        gaps = out["build"]["missing_buckets"] - seam
         out["check_1h"] = {"estimate": str(exc), "requests": CHECK_HOURS * len(h.month_pins())}
         out["fill"] = {"estimate": str(exc), "requests": seam + gaps, "seam_buckets": seam}
         window_bytes = sum(

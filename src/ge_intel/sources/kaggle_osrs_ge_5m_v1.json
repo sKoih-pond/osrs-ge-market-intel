@@ -3,7 +3,7 @@
   "version": 1,
   "licence": "CC BY-NC-SA 3.0",
   "listed_at": "2026-10-21T15:50:00Z",
-  "note": "Sizes from Kaggle's file listing for version 1. A null sha256 is recorded by the first verified download (ge-intel history download) and then committed; after that a file that differs is refused.",
+  "note": "Sizes from Kaggle's file listing for version 1. SHA-256: the README's from the start, the other 69 from the first verified download, committed in PR #12. A file that differs is refused, and so is a pin without a sha256.",
   "files": [
     {
       "name": "README.md",
