@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 import pytest
 
 from ge_intel import reference
-from ge_intel.reference import SEEDS, is_exempt, item_tax_per_item, regime_at
+from ge_intel.reference import SEEDS, exempt_items, is_exempt, item_tax_per_item, regime_at
 
 BOND, LOBSTER, WATERING_CAN_0, WATERING_CAN_8, SHARK, TWISTED_BOW = (
     13190,
@@ -28,6 +28,12 @@ def test_bonds_and_tools_are_exempt_from_the_first_tax_day():
     assert is_exempt(BOND, ERA_2021) and is_exempt(BOND, NOW)
     assert is_exempt(WATERING_CAN_0, ERA_2021)
     assert not is_exempt(WATERING_CAN_8, NOW)  # only the empty can is on the 2021 list
+
+
+def test_exempt_items_count_the_era_in_force():
+    # The snapshot's tax.exempt_item_count is this set's size, so it moves at an era edge.
+    assert len(exempt_items(LAST_1PCT_DAY.date())) == 14
+    assert len(exempt_items(ERA_2025.date())) == 48
 
 
 def test_2025_additions_start_on_29_may_2025():

@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -25,7 +25,7 @@ from ge_intel import anomaly_feed, ops, paper, tax
 from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import BUCKETS, Context
 from ge_intel.policies import CASUAL_V1, DATA_GRADE_V2
-from ge_intel.reference import SEEDS
+from ge_intel.reference import exempt_items
 from ge_intel.timegrid import iso
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,7 +117,7 @@ def snapshot_document(
     predicted = predictions is not None and params is not None
     ideas = sorted((r for r in rows if r["is_idea"]), key=lambda r: r["idea_rank"])
     grades = [r["data_grade"] for r in rows]
-    exempt_count = sum(1 for _ in (SEEDS / "tax_exemptions.csv").open()) - 1
+    exempt_count = len(exempt_items(end.date()))  # the era in force, as the mart's exempt CTE
     era_rate = tax.tax_rate_bp(end)
     return {
         "contract": "ge-intel/v1/snapshot",
@@ -239,11 +239,9 @@ def read_manifest(ctx: Context):
     return ctx.lake.read(BUCKETS, columns=["bucket_start", "status"])
 
 
-def status_document(ctx: Context, end: datetime, generated_at: datetime, manifest=None) -> dict:
-    """`manifest`: the bucket manifest when the caller has read it (read here otherwise)."""
+def status_document(ctx: Context, end: datetime, generated_at: datetime, manifest) -> dict:
+    """`manifest`: the bucket manifest `publish` read once (None before the table exists)."""
     runs = ops.runs(ctx.lake, ctx.cache)
-    if manifest is None:
-        manifest = read_manifest(ctx)
     figures = ops.status_figures(
         manifest.to_pylist() if manifest is not None else [],
         [r for r in runs if r["task"] == "publish"],
@@ -256,7 +254,11 @@ def status_document(ctx: Context, end: datetime, generated_at: datetime, manifes
         "generated_at": iso(generated_at),
         "data_as_of": iso(end),
         "stale_after_minutes": STALE_AFTER_MINUTES,
-        "objective": {"on_time_minutes": 45, "on_time_share_target": 0.95},
+        # The deadline the freshness figures count against (ops.ON_TIME), so the two cannot drift.
+        "objective": {
+            "on_time_minutes": ops.ON_TIME // timedelta(minutes=1),
+            "on_time_share_target": 0.95,
+        },
         "last_successful_run": ops.describe(ops.last_run(runs, "hourly")),
         **figures,
         "attribution": ATTRIBUTION,
@@ -264,15 +266,9 @@ def status_document(ctx: Context, end: datetime, generated_at: datetime, manifes
 
 
 def paper_document(doc: dict, generated_at: datetime) -> dict:
-    """The paper record's contract envelope (`contracts/v1/paper*.schema.json`)."""
-    return {
-        "contract": "ge-intel/v1/paper",
-        "contract_version": PAPER_CONTRACT_VERSION,
-        "generated_at": iso(generated_at),
-        **doc,
-        "attribution": ATTRIBUTION,
-        "licence": LICENCE,
-    }
+    """The paper record's contract envelope (`contracts/v1/paper*.schema.json`): a day file's,
+    plus the generation time, so the two cannot drift."""
+    return paper_day_document({"generated_at": iso(generated_at), **doc})
 
 
 def paper_page(lake, end: datetime, generated_at: datetime) -> tuple[dict, dict[str, dict]]:
@@ -309,33 +305,24 @@ def build_dist(
     snapshot: dict,
     status: dict,
     dist: Path,
-    record: dict | None = None,
-    days: dict[str, dict] | None = None,
-    anomalies: dict | None = None,
+    record: dict,
+    days: dict[str, dict],
+    anomalies: dict,
 ) -> Path:
     if dist.exists():
         shutil.rmtree(dist)
     shutil.copytree(SITE / "src", dist)
     data = dist / "ge" / "data" / "v1"
     (data / "schema").mkdir(parents=True)
-    docs = [("snapshot", snapshot), ("status", status)]
-    if record is not None:
-        docs.append(("paper", record))
-        for name in ("paper", "paper_day"):
-            shutil.copy(CONTRACTS / f"{name}.schema.json", data / "schema" / f"{name}.schema.json")
-    if anomalies is not None:
-        docs.append(("anomalies", anomalies))
-        shutil.copy(CONTRACTS / "anomalies.schema.json", data / "schema" / "anomalies.schema.json")
-    for name, doc in docs:
-        (data / f"{name}.json").write_text(json.dumps(doc, separators=(",", ":")) + "\n")
-        if name in ("snapshot", "status"):
-            shutil.copy(CONTRACTS / f"{name}.schema.json", data / "schema" / f"{name}.schema.json")
-    if days:
-        (data / "paper").mkdir()
-        for day, doc in days.items():
-            (data / "paper" / f"{day}.json").write_text(
-                json.dumps(doc, separators=(",", ":")) + "\n"
-            )
+    # Every schema ships with the data (docs/data_contract.md); a new one needs no edit here.
+    for schema in CONTRACTS.glob("*.schema.json"):
+        shutil.copy(schema, data / "schema")
+    docs = {"snapshot": snapshot, "status": status, "paper": record, "anomalies": anomalies}
+    docs |= {f"paper/{day}": doc for day, doc in days.items()}
+    for name, doc in docs.items():
+        path = data / f"{name}.json"
+        path.parent.mkdir(exist_ok=True)  # paper/ for the day files
+        path.write_text(json.dumps(doc, separators=(",", ":")) + "\n")
     return dist
 
 

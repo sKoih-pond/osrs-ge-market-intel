@@ -10,7 +10,6 @@
     "utc": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"},
     "gp": {"type": "integer"},
     "count": {"type": "integer", "minimum": 0},
-    "grade": {"enum": ["A", "B", "C"]},
     "share": {"type": "number", "minimum": 0, "maximum": 1}
   },
   "properties": {
