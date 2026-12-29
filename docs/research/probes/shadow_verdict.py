@@ -19,8 +19,8 @@ the output says so and it is never the registered verdict.
 
 Exit codes: 0 every check built so far passes, 1 one fails, 2 refused or crashed (a trap, a
 contract fault or an error; no verdict file is left in OUTDIR). Built so far: the counted rows
-and the shadow days, the exclusion table, the traps, the record's coverage, check (a)1 and check
-(a)2. Checks (b) and (c) are not built yet, so the week's verdict reads "incomplete".
+and the shadow days, the exclusion table, the traps, the record's coverage, checks (a)1, (a)2
+and (b). Check (c) is not built yet, so a week passing (a) and (b) reads "incomplete".
 
 Readings of the registration (each is printed in the output too):
 - The counted view and the first-day query run verbatim: the probe's copy must equal the
@@ -48,6 +48,27 @@ Readings of the registration (each is printed in the output too):
 - Every shadow-day hour with casual-v1 idea rows must hold paper-v1 record rows and be covered
   by a successful score_paper run (first_hour to last_hour, less its waiting list), or the
   week cannot be judged yet and the probe refuses.
+- (b) recomputes every counted row of the shadow days with prediction_gate.py's build_records
+  and build_features and the artefact (shadow_parity.offline_p), not with shadow.py, on the
+  inputs there at the row's logged_at:
+  record rows of an hour a successful score_paper run had covered (first_hour to last_hour,
+  less its waiting list) by finished_at <= logged_at; mart casual-v1 idea rows of hours in
+  (hour - 26 h, hour] whose first successful build_snapshot finished <= logged_at; price rows
+  of a bucket whose manifest row (the earliest, if several) has fetched_at <= logged_at. Price
+  rows with no manifest row are never there (ingest writes facts first, manifest second, and
+  re-fetches such a bucket). logged_at is stamped when the task starts, before it reads, so an
+  input landing during the task was visible online yet is not there by this rule; the count of
+  late price rows is printed. A mart hour built again after logged_at is warned about: the cache
+  holds the later rows (a backfill or forced rebuild replaces the hour).
+- (b)'s offline record is the as-of record rows and mart rows in one table: the mart rows have no
+  horizon, so they add no steps, and they carry the side (members from the latest idea at or
+  before the hour across both) and the pool (mart rows at the hour, rank <= 100, not on the
+  not_flippable seed, net_gp as promised_gp). The record is cut to [hour - 14 d, hour] and the
+  prices to [hour - 7 d, hour) for the pool's items before the gate runs; the gate's own record
+  window must equal the direct count at every hour or the probe refuses.
+- (b) is decided by logged against offline: one counted row more than 1e-6 apart, or missing,
+  fails it. ge_intel.shadow scoring the same inputs is printed against both as a diagnostic
+  only, as are score and top 10 differences.
 """
 
 import argparse
@@ -1600,6 +1621,7 @@ def selftest():
     }
     for k in ("rows", "ideas", "record"):
         w[k] = [r for r in w[k] if r["snapshot_at"] != x[11]]
+    # (b) fails in this world from x[11] + 25 h on: its rows were scored with x[11]'s record.
     res = st_judge(copy.deepcopy(w))
     cl = {c["clause"]: c for c in res["exclusion"]["shadow_days"]["clauses"]}
     alone = {k: v["admitted_if_dropped_hours"] for k, v in cl.items()}
@@ -1673,6 +1695,42 @@ def selftest():
     check(
         "the unmodified world logs every hour and passes (a)",
         res["a1"]["share"] == 1.0 and res["a2"]["pass"] and res["a_pass"],
+    )
+    b = res["b"]
+    lo = b["pairs"]["logged_vs_offline"]
+    check(
+        "(b): the unmodified world matches offline on every counted row",
+        b["pass"]
+        and res["b_pass"]
+        and lo["mismatches"] == 0
+        and lo["max_abs_diff"] <= TOL
+        and b["rows_compared"] == b["counted_rows_in_shadow_days"] == 144,
+    )
+    check(
+        "(b): the online diagnostic agrees with both",
+        all(b["pairs"][k]["mismatches"] == 0 for k in ("online_vs_logged", "online_vs_offline")),
+    )
+    check(
+        "(b): the late bucket is counted (2 items in 2 hours) and the rebuilt hour is flagged",
+        b["price_rows_fetched_after_logged_at"] == 4
+        and len(b["hours_with_price_rows_fetched_after_logged_at"]) == 2
+        and {r["mart_hour"] for r in b["mart_hours_built_again_after_logged_at"]} == {iso(REBUILT)},
+    )
+    check(
+        "(b): the late bucket and the waiting record hour each move p_model by more than 1e-6",
+        min(st_world()["late_effect"]) > TOL,
+    )
+    t = copy.deepcopy(st_world())
+    nudged = next(r for r in t["rows"] if r["snapshot_at"] == d1 + 3 * HOUR)
+    nudged["p_model"] += 2 * TOL
+    res = st_judge(t)
+    lo = res["b"]["pairs"]["logged_vs_offline"]
+    check(
+        "(b): a p_model nudged by 2e-6 is the one mismatch and fails (b)",
+        lo["mismatches"] == 1
+        and not res["b_pass"]
+        and lo["worst"][0]["hour"] == iso(nudged["snapshot_at"])
+        and lo["worst"][0]["item_id"] == nudged["item_id"],
     )
     for dropped, passes in ((2, True), (3, False)):
         t = copy.deepcopy(st_world())
