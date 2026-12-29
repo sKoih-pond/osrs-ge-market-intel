@@ -1305,7 +1305,7 @@ def c_measures(ev, days):
         picked = {(h, r["item_id"]) for r in by_hour[h] if r["_rank"] is not None}
         if set(cand) != picked:
             raise NotJudgeable(f"{iso(h)}: the gate's top 10 is not the logged candidate_rank")
-    ys = [r["y"] for r in ev]
+    pb = [(r["_p_logged_baseline"], r["y"]) for r in ev if r["_p_logged_baseline"] is not None]
     g = out["gate"]
     c1 = {
         "pass": g["gain_lower_end_above_0"],
@@ -1326,8 +1326,11 @@ def c_measures(ev, days):
     }
     reported = {
         "brier_logged_p_baseline_not_deciding": round(
-            gate.brier([r["_p_logged_baseline"] for r in ev], ys), 5
-        ),
+            gate.brier([p for p, _ in pb], [y for _, y in pb]), 5
+        )
+        if pb
+        else None,
+        "logged_p_baseline_null": len(ev) - len(pb),
         "brier_baseline_p0": out["brier_baseline_p0"],
         "baseline_brier_skill": out["baseline_brier_skill"],
         "precision_at_10_candidate": out["precision_at_10_candidate"],
@@ -1484,12 +1487,12 @@ def check_c(con, cache, lo, hi, model, days, notes):
 # --- the reports -------------------------------------------------------------------------------
 
 OUTPUTS = ("verdict.json", "verdict.md", "shadow_verdict.json")  # the last: stage 2's name
-LEANS_ON = (
-    "docs/research/probes/shadow_verdict.py",
+LEANS_ON = (  # must be as at BASE_COMMIT (the docstring's run rule)
     "docs/research/probes/prediction_gate.py",
     "docs/research/probes/shadow_parity.py",
     "src/ge_intel/shadow.py",
 )
+PROBE = "docs/research/probes/shadow_verdict.py"
 BASE_COMMIT = "4291d03"
 CONSEQUENCE = {  # docs/registrations/casual-v2-shadow.md (d)
     True: "pass: a later pull request may propose showing casual-v2, with a one-step rollback to "
@@ -1510,16 +1513,24 @@ def git(*args):
     return out.stdout.strip() if out.returncode == 0 else None
 
 
-def provenance(cache, commits, model_path):
-    """The SHA-256 of every input and of the files the verdict leans on, and the probe's commit."""
-    files = {
-        name: e["sha256"]
-        for name, e in json.loads((cache / "pull.json").read_text())["tables"].items()
-    }
+def provenance(cache, commits, model_path, days, notes):
+    """The SHA-256 of every input and of the files the verdict leans on, and the probe's commit.
+    The three files must be as at BASE_COMMIT: a registered run refuses if one changed, a
+    rehearsal warns; a tree with uncommitted changes, or no git, is warned about."""
+    tables = json.loads((cache / "pull.json").read_text())["tables"]
     changed = git("diff", "--name-only", BASE_COMMIT, "--", *LEANS_ON)
+    status = git("status", "--porcelain")
+    if changed:
+        if days == DAYS:
+            raise Refused(f"{changed.split()} changed since {BASE_COMMIT}: run at {BASE_COMMIT}")
+        warn(notes, f"{changed.split()} changed since {BASE_COMMIT}: not the registered code")
+    if changed is None or status is None:
+        warn(notes, f"git could not say whether {LEANS_ON} are as at {BASE_COMMIT}")
+    elif status:
+        warn(notes, "the working tree has uncommitted changes: the commit is not the whole probe")
     return {
         "inputs_sha256": {
-            **{f"{n.replace('/', '__')}.parquet": h for n, h in sorted(files.items())},
+            **{f"{n.replace('/', '__')}.parquet": e["sha256"] for n, e in sorted(tables.items())},
             "pull.json": gate.sha256(cache / "pull.json"),
             "main_commits": gate.sha256(Path(commits)),
             "model": gate.sha256(Path(model_path)),
@@ -1527,9 +1538,9 @@ def provenance(cache, commits, model_path):
         },
         "probe": {
             "git_commit": git("rev-parse", "HEAD"),
-            "uncommitted_changes": git("status", "--porcelain") not in ("", None),
+            "uncommitted_changes": None if status is None else bool(status),
             f"files_changed_since_{BASE_COMMIT}": None if changed is None else changed.split(),
-            "files_sha256": {f: gate.sha256(REPO / f) for f in LEANS_ON},
+            "files_sha256": {f: gate.sha256(REPO / f) for f in (PROBE, *LEANS_ON)},
         },
     }
 
@@ -1661,7 +1672,7 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
     for s in shas:
         say(f"  {s}")
     con, pull = load(cache)
-    prov = provenance(cache, commits, model_path)  # read before judging: the commit run
+    prov = provenance(cache, commits, model_path, days, notes)  # before judging: the code run
     con.sql("create table main_commits (sha varchar)")
     con.executemany("insert into main_commits values (?)", [(s,) for s in shas])
     runs = runs_of(con)
@@ -1715,14 +1726,13 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
         "(c)1": c["c1"]["pass"] if c["judgeable"] else None,
         "(c)2": c["c2"]["pass"] if c["judgeable"] else None,
     }
-    ok = all(v is True for v in clauses.values())
-    failing = [k + ("" if v is False else " (not judgeable)") for k, v in clauses.items() if not v]
+    ok, text = verdict_of(clauses)
     result = {
         "probe": "shadow_verdict",
         "registration": "docs/registrations/casual-v2-shadow.md (check c: casual-v2.md's gate)",
         "registered_verdict": days == DAYS,
         "rehearsal": days != DAYS,
-        "verdict": "pass" if ok else f"fail on {', '.join(failing)}",
+        "verdict": text,
         "consequence": CONSEQUENCE[ok],
         "pass": ok,
         "clauses": clauses,
@@ -1759,6 +1769,18 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
         f"  probe commit {result['provenance']['probe']['git_commit']}",
     )
     return result
+
+
+def verdict_of(clauses):
+    """(d): the shadow passes only if every clause holds; a fail names the clauses that failed,
+    and says so when (c) could not be judged (its clauses are None)."""
+    if all(v is True for v in clauses.values()):
+        return True, "pass"
+    failed = [k for k, v in clauses.items() if v is False]
+    unjudged = "(c) not judged" if any(v is None for v in clauses.values()) else ""
+    return False, "fail" + (f" on {', '.join(failed)}" if failed else "") + (
+        f"; {unjudged}" if unjudged else ""
+    )
 
 
 def yes(v):
@@ -2372,7 +2394,7 @@ def selftest():
         c["c1"]["mean_daily_gain"] == 0 and c["c1"]["ci90"] == [0, 0] and not c["c1"]["pass"],
     )
     check(
-        "the verdict fails on (c)1 alone and exits 1",
+        "the verdict fails on (c), and on nothing in (a) or (b)",
         res["verdict"].startswith("fail on (c)1")
         and "(a)" not in res["verdict"]
         and "(b)" not in res["verdict"]
@@ -2456,6 +2478,29 @@ def selftest():
     check(
         "a counted row with no record row refuses: (c) cannot be judged",
         refuses(lambda: st_judge(r), "(c) cannot be judged"),
+    )
+    t = copy.deepcopy(st_world())
+    gone3 = {d1 + (5 + k) * HOUR for k in range(3)}
+    for x in t["rows"]:
+        if x["snapshot_at"] in gone3:
+            x["artefact_sha256"] = "0" * 64
+    t["record"] = [x for x in t["record"] if (x["snapshot_at"], x["item_id"]) != gone]
+    res = st_judge(t)
+    check(
+        "(c) not judgeable with (a)1 failing: the verdict fails on (a)1, both reports written",
+        res["verdict"] == "fail on (a)1; (c) not judged"
+        and res["c"]["judgeable"] is False
+        and "(c) | not judgeable" in res["_md"]
+        and json.loads(res["_json"])["clauses"]["(c)1"] is None,
+    )
+    every = dict.fromkeys(("(a)1", "(a)2", "(b)", "(c)1", "(c)2"), True)
+    check(
+        "the verdict: pass only if all five hold; a fail names the failed clauses",
+        verdict_of(every) == (True, "pass")
+        and verdict_of({**every, "(b)": False}) == (False, "fail on (b)")
+        and verdict_of({**every, "(c)1": False, "(c)2": False}) == (False, "fail on (c)1, (c)2")
+        and CONSEQUENCE[True].startswith("pass")
+        and CONSEQUENCE[False].startswith("fail"),
     )
     st_c_unit(check)
     # --days 0 refuses; a crash exits 2 and leaves no old verdict behind.
