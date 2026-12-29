@@ -31,7 +31,6 @@ from datetime import UTC, datetime, timedelta
 # Free allowance per month (R2 pricing page, read 2026-10-20). Standard storage class only.
 FREE_CLASS_A = 1_000_000
 FREE_CLASS_B = 10_000_000
-FREE_STORAGE_BYTES = 10 * 10**9
 
 HALT_FRACTION = 0.5
 STORAGE_HALT_BYTES = 6 * 10**9
@@ -47,26 +46,6 @@ STORAGE_MAX_WINDOW = timedelta(days=1)  # a bucket's figure: its highest reading
 WARN_PROJECTED_FRACTION = 0.5
 PROJECTION_MIN_HOURS = 72
 
-CLASS_A_OPS = frozenset(
-    {
-        "ListBuckets",
-        "PutBucket",
-        "ListObjects",
-        "ListObjectsV2",
-        "PutObject",
-        "CopyObject",
-        "CompleteMultipartUpload",
-        "CreateMultipartUpload",
-        "LifecycleStorageTierTransition",
-        "ListMultipartUploads",
-        "UploadPart",
-        "UploadPartCopy",
-        "ListParts",
-        "PutBucketEncryption",
-        "PutBucketCors",
-        "PutBucketLifecycleConfiguration",
-    }
-)
 CLASS_B_OPS = frozenset(
     {
         "HeadBucket",
@@ -83,7 +62,8 @@ FREE_OPS = frozenset({"DeleteObject", "DeleteBucket", "AbortMultipartUpload"})
 
 
 def op_class(operation: str) -> str:
-    """'A', 'B' or 'free'. Unknown operations count as Class A, the scarcer allowance."""
+    """'A', 'B' or 'free'. Anything outside the two lists above counts as Class A, the
+    scarcer allowance: the operations ADR-0015's table lists as Class A, and any unknown one."""
     if operation in CLASS_B_OPS:
         return "B"
     if operation in FREE_OPS:
@@ -136,15 +116,16 @@ def evaluate(usage: Usage) -> Verdict:
     ):
         if used >= free * HALT_FRACTION:
             reasons.append(f"{name} at {used:,} of {free:,} free ({used / free:.0%})")
+    gb = usage.storage_bytes / 1e9
     if not usage.storage_read:  # fail closed, as on any unreadable figure (ADR-0015)
         reasons.append(
             f"no R2 storage reading for {PROJECT_BUCKET} in the last {STORAGE_LOOKBACK.days} days: "
             "storage unknown"
         )
     elif usage.storage_bytes >= STORAGE_HALT_BYTES:
-        reasons.append(f"storage at {usage.storage_bytes / 1e9:.2f} GB (halt at 6 GB)")
+        reasons.append(f"storage at {gb:.2f} GB (halt at {STORAGE_HALT_BYTES / 1e9:g} GB)")
     elif usage.storage_bytes >= STORAGE_WARN_BYTES:
-        warnings.append(f"storage at {usage.storage_bytes / 1e9:.2f} GB (warning from 4 GB)")
+        warnings.append(f"storage at {gb:.2f} GB (warning from {STORAGE_WARN_BYTES / 1e9:g} GB)")
 
     start = month_start(usage.as_of)
     elapsed_h = (usage.as_of - start) / timedelta(hours=1)
@@ -216,7 +197,8 @@ def check_previous_run(
     warnings: list[str] = []
     if usage.as_of - previous.finished_at < SETTLE:
         warnings.append(
-            f"previous run {previous.run_id} ended under 6 minutes ago; counts may be low"
+            f"previous run {previous.run_id} ended under {SETTLE / timedelta(minutes=1):g} "
+            "minutes ago; counts may be low"
         )
     over = []
     if a > caps.max_class_a:
@@ -237,10 +219,11 @@ def check_previous_run(
     return Verdict(False, (reason,), tuple(warnings))
 
 
-def _window_ops(rows: list[dict], bucket: str) -> tuple[int, int]:
+def _window_ops(rows: list[dict], bucket: str | None = None) -> tuple[int, int]:
+    """Class A and Class B requests in `rows`, for one bucket or (None) the whole account."""
     a = b = 0
     for row in rows:
-        if row["dimensions"].get("bucketName") != bucket:
+        if bucket is not None and row["dimensions"].get("bucketName") != bucket:
             continue
         cls = op_class(row["dimensions"]["actionType"])
         if cls == "A":
@@ -289,16 +272,11 @@ def parse_usage(
     if len(accounts) != 1:
         raise RuntimeError(f"expected one account in analytics response, got {len(accounts)}")
     acct = accounts[0]
-    a = b = 0
-    for row in acct["ops"]:
-        cls = op_class(row["dimensions"]["actionType"])
-        if cls == "A":
-            a += row["sum"]["requests"]
-        elif cls == "B":
-            b += row["sum"]["requests"]
-    # Rows are newest first; take each bucket's latest reading. The loop must not reuse the
-    # name `bucket`: until 3 November 2026 it did, so the previous window was counted for
-    # whichever bucket came last in the storage rows (an idle second bucket read (0, 0)).
+    a, b = _window_ops(acct["ops"])  # month to date: every bucket, as the allowance counts
+    # Rows are newest first; a bucket's figure is its highest reading within STORAGE_MAX_WINDOW
+    # of its newest one. The loop must not reuse the name `bucket`: until 3 November 2026 it
+    # did, so the previous window was counted for whichever bucket came last in the storage rows
+    # (an idle second bucket read (0, 0)).
     latest: dict[str, int] = {}
     newest: dict[str, datetime | None] = {}
     for row in acct["storage"]:
@@ -339,7 +317,7 @@ def fetch_usage(
     now: datetime | None = None,
     post_json: Callable[[str, dict, dict], dict] = _post_json,
     previous: PreviousRun | None = None,
-    bucket: str = "ge-intel-lake",
+    bucket: str = PROJECT_BUCKET,
 ) -> Usage:
     """Month-to-date usage plus the previous run's window, in one query (one per run)."""
     now = now or datetime.now(UTC)
