@@ -62,11 +62,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import duckdb
+import pyarrow as pa
 
 sys.path.insert(0, str(Path(__file__).parent))
 import prediction_gate as gate  # noqa: E402
+import shadow_parity  # noqa: E402
 
-from ge_intel import ingest, ops, shadow  # noqa: E402
+from ge_intel import ingest, ops, paper, shadow  # noqa: E402
+from ge_intel.policies import CASUAL_V1  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
 REGISTRATION = REPO / "docs/registrations/casual-v2-shadow.md"
@@ -106,6 +109,17 @@ COLUMNS = {
         "policy_id": "string",
         "scorer_version": "string",
         "horizon": "timestamp[us, tz=UTC]",
+        "members": "bool",
+        "idea_rank": "int64",
+        "data_grade": "string",
+        "buy_price": "int64",
+        "sell_price": "int64",
+        "feasible_quantity": "int64",
+        "promised_gp": "int64",
+        "bought_qty": "int64",
+        "realised_gp": "int64",
+        "outcome": "string",
+        "not_flippable": "bool",
     },
     "market_snapshot": {
         "snapshot_at": "timestamp[us, tz=UTC]",
@@ -113,6 +127,13 @@ COLUMNS = {
         "item_id": "int32",
         "policy_id": "string",
         "is_idea": "bool",
+        "members": "bool",
+        "idea_rank": "int64",
+        "data_grade": "string",
+        "buy_price": "int64",
+        "sell_price": "int64",
+        "feasible_quantity": "int64",
+        "net_gp": "int64",
     },
 }
 
@@ -518,17 +539,23 @@ def exclusion(con, view, sha, lo, hi):
     return table
 
 
+def covers(r, hours):
+    """The hours of `hours` a successful score_paper run covered: its first_hour to its
+    last_hour, less its waiting list (paper.score_paper's detail)."""
+    if r["task"] != "score_paper" or r["status"] != "success" or "first_hour" not in r["d"]:
+        return set()
+    first = datetime.fromisoformat(r["d"]["first_hour"])
+    last = datetime.fromisoformat(r["d"]["last_hour"])
+    waiting = {datetime.fromisoformat(w) for w in r["d"].get("waiting", [])}
+    return {h for h in hours if first <= h <= last and h not in waiting}
+
+
 def coverage(con, runs, hours, notes):
     """Every shadow-day hour with idea rows is in the paper record and covered by a successful
     score_paper run; otherwise the week cannot be judged yet."""
     covered = set()
     for r in runs:
-        if r["task"] != "score_paper" or r["status"] != "success" or "first_hour" not in r["d"]:
-            continue
-        first = datetime.fromisoformat(r["d"]["first_hour"])
-        last = datetime.fromisoformat(r["d"]["last_hour"])
-        waiting = {datetime.fromisoformat(w) for w in r["d"].get("waiting", [])}
-        covered |= {h for h in hours if first <= h <= last and h not in waiting}
+        covered |= covers(r, hours)
     lo, hi = gate.ts(hours[0]), gate.ts(hours[-1])
     mart = dict(
         con.sql(
@@ -771,6 +798,335 @@ def check_a2(runs, hours, before):
     return out
 
 
+# --- check (b) ---------------------------------------------------------------------------------
+
+TOL = 1e-6
+WORST = 10
+ARROW_TS = pa.timestamp("us", tz="UTC")
+# shadow.read_inputs's columns; the gate's feat reads idea_rank, data_grade and
+# feasible_quantity too (of published rows, none of which comes from the record here)
+RECORD_COLS = (
+    "item_id",
+    "snapshot_at",
+    "horizon",
+    "members",
+    "buy_price",
+    "sell_price",
+    "bought_qty",
+    "realised_gp",
+    "promised_gp",
+    "outcome",
+    "not_flippable",
+    "idea_rank",
+    "data_grade",
+    "feasible_quantity",
+)
+MART_COLS = (
+    "snapshot_at",
+    "item_id",
+    "idea_rank",
+    "members",
+    "data_grade",
+    "buy_price",
+    "sell_price",
+    "feasible_quantity",
+    "net_gp",
+    "is_idea",
+)
+PRICE_COLS = ("bucket_start", "item_id", "avg_high_price", "high_volume", "avg_low_price")
+PRICE_COLS += ("low_volume",)
+
+
+def available(con, runs, lo, hi, notes):
+    """The inputs the shadow days' hours could read, each row with when it became available
+    (`avail_at`): a record row when the first successful score_paper run covering its idea
+    hour finished, a mart idea row when its hour's first successful build_snapshot finished, a
+    price row at its bucket's manifest `fetched_at`. Rows never covered, built or recorded have
+    none. Returns the counts of those and each hour's build_snapshot finishes."""
+    start = lo - timedelta(days=paper.GRADE_DAYS)
+    rec_where = (
+        f"r.scorer_version = '{paper.SCORER_VERSION}' and r.snapshot_at >= {gate.ts(start)} "
+        f"and r.snapshot_at < {gate.ts(hi)}"
+    )
+    rec_hours = [
+        h
+        for (h,) in con.sql(
+            f"select distinct snapshot_at from paper_record r where {rec_where}"
+        ).fetchall()
+    ]
+    cover = {}
+    for r in runs:
+        for h in covers(r, rec_hours):
+            cover[h] = min(cover.get(h, r["finished_at"]), r["finished_at"])
+    builds = {}
+    for r in runs:
+        if r["task"] == "build_snapshot" and r["status"] == "success":
+            builds.setdefault(r["interval_end"], []).append(r["finished_at"])
+    for name, d in (("cover_at", cover), ("built_at", {h: min(v) for h, v in builds.items()})):
+        t = pa.table(
+            {"h": pa.array(list(d), ARROW_TS), "avail_at": pa.array(list(d.values()), ARROW_TS)}
+        )
+        con.register(f"{name}_arrow", t)
+        con.sql(f"create or replace temp table {name} as select * from {name}_arrow")
+    cols = ", ".join(f"r.{c}" for c in RECORD_COLS)
+    con.sql(f"""create or replace temp table rec_av as
+        select {cols}, c.avail_at from paper_record r left join cover_at c on c.h = r.snapshot_at
+        where {rec_where}""")
+    cols = ", ".join(f"m.{c}" for c in MART_COLS)
+    con.sql(f"""create or replace temp table mart_av as
+        select {cols}, b.avail_at from market_snapshot m left join built_at b on b.h = m.snapshot_at
+        where m.policy_id = '{CASUAL_V1.id}' and m.is_idea
+          and m.snapshot_at > {gate.ts(lo - shadow.RECENT_IDEAS)}
+          and m.snapshot_at < {gate.ts(hi)}""")
+    dup = con.sql(
+        "select count(*) from (select bucket_start from buckets group by 1 having count(*) > 1)"
+    ).fetchone()[0]
+    if dup:
+        warn(
+            notes, f"{dup} buckets have more than one manifest row: the earliest fetched_at counts"
+        )
+    cols = ", ".join(f"p.{c}" for c in PRICE_COLS)
+    con.sql(f"""create or replace temp table price_av as
+        with b as (select bucket_start, min(fetched_at) fetched_at from buckets group by 1)
+        select {cols}, b.fetched_at avail_at from prices p left join b using (bucket_start)
+        where p.bucket_start >= {gate.ts(lo - shadow.PRICE_WINDOW)}
+          and p.bucket_start < {gate.ts(hi)}
+          and p.item_id in (select item_id from mart_av where snapshot_at >= {gate.ts(lo)})""")
+    out = {}
+    for name, label in (
+        (
+            "rec_av",
+            "record rows of the 14 days before and the shadow days no score_paper run covered",
+        ),
+        (
+            "mart_av",
+            "mart idea rows of the 26 hours before and the shadow days whose hour never built",
+        ),
+        ("price_av", "price rows of the 7 days before and the shadow days with no manifest record"),
+    ):
+        n, never = con.sql(
+            f"select count(*), count(*) filter (where avail_at is null) from {name}"
+        ).fetchone()
+        out[name] = {"rows": n, "never_available": never}
+        say(f"  {label}: {never:,} of {n:,}")
+    return out, builds
+
+
+def offline_hour(model, h, rec, mart, prices):
+    """p_model and the score of the hour's published ideas from prediction_gate.py's own record
+    and feature tables over the as-of inputs, the artefact applied as shadow_parity.offline_p
+    does. The mart rows join `scored` with no horizon and no outcome, so they add no step to
+    the record (an idea enters at its horizon) and give the side (`mem`) and the hour's pool;
+    no record row is published here. Returns item -> (p, score) or (None, reason), and the
+    record window's size at the hour by the gate and by a direct count."""
+    c = duckdb.connect()
+    c.sql("set TimeZone = 'UTC'")
+    for name, table in (("rec", rec), ("mart", mart), ("prices", prices)):
+        c.register(name, table)
+    paper.register_not_flippable(c)
+    hh = gate.ts(h)
+    c.sql(f"""create table scored as
+    select item_id, snapshot_at, members, idea_rank, data_grade, buy_price, sell_price,
+        feasible_quantity, promised_gp, horizon, bought_qty, realised_gp, outcome, not_flippable,
+        false as published
+    from rec
+    union all
+    select m.item_id, m.snapshot_at, m.members, m.idea_rank, m.data_grade, m.buy_price,
+        m.sell_price, m.feasible_quantity, m.net_gp, null::timestamptz, null::bigint,
+        null::bigint, null::varchar, n.item_id is not null,
+        m.snapshot_at = {hh} and m.idea_rank <= {paper.PUBLISHED_RANK}
+    from mart m left join not_flippable n using (item_id)""")
+    direct = c.sql(
+        f"select count(*) from rec where not not_flippable and horizon <= {hh} and "
+        f"snapshot_at >= {gate.ts(h - timedelta(days=paper.GRADE_DAYS))}"
+    ).fetchone()[0]
+    out, window = {}, 0
+    if c.sql("select count(*) from scored where not not_flippable").fetchone()[0]:
+        gate.build_records(c, h)
+        window = c.sql(f"select coalesce(sum(n), 0) from all_h where h = {hh}").fetchone()[0]
+        gate.build_features(c)
+        cols = [d[0] for d in c.sql("describe feat").fetchall()]
+        a = model["baseline"]["alpha"]
+        for t in c.sql(f"select * from feat where snapshot_at = {hh}").fetchall():
+            r = dict(zip(cols, t, strict=True))
+            if gate.p0_of(r, a) is None:
+                out[r["item_id"]] = (None, "no record at the hour")
+            else:
+                out[r["item_id"]] = shadow_parity.offline_p(model, r)
+    c.close()
+    return out, (window, direct)
+
+
+class Pair:
+    """One comparison of p_model: rows, missing values, mismatches and the worst rows."""
+
+    def __init__(self, name):
+        self.name, self.rows, self.missing, self.mismatches = name, 0, 0, 0
+        self.max_abs, self.worst = 0.0, []
+
+    def add(self, h, item, a, b):
+        self.rows += 1
+        if a is None or b is None:
+            self.missing += 1
+            self.mismatches += 1
+            self.worst.append((float("inf"), iso(h), item, a, b))
+        else:
+            d = abs(a - b)
+            self.max_abs = max(self.max_abs, d)
+            self.mismatches += d > TOL
+            self.worst.append((d, iso(h), item, a, b))
+        self.worst = sorted(self.worst, key=lambda w: -w[0])[:WORST]
+
+    def report(self):
+        return {
+            "rows": self.rows,
+            "max_abs_diff": self.max_abs,
+            "mismatches": self.mismatches,
+            "missing": self.missing,
+            "worst": [
+                {
+                    "hour": h,
+                    "item_id": i,
+                    "a": a,
+                    "b": b,
+                    "abs_diff": None if d == float("inf") else d,
+                }
+                for d, h, i, a, b in self.worst
+            ],
+        }
+
+
+def check_b(con, runs, model, lo, hi, notes):
+    """Every counted row of the shadow days against p_model recomputed offline from the inputs
+    as they stood at its logged_at (deciding), with ge_intel.shadow's online scoring of the same
+    inputs beside it (diagnostic only)."""
+    say("check (b): online and offline parity")
+    inputs, builds = available(con, runs, lo, hi, notes)
+    logged = {}
+    dups = 0
+    rel = con.sql(
+        "select snapshot_at, logged_at, item_id, p_model, score, candidate_rank from counted "
+        f"where snapshot_at >= {gate.ts(lo)} and snapshot_at < {gate.ts(hi)} order by 1, 3"
+    )
+    n_counted = 0
+    for h, t, item, p, s, rank in rel.fetchall():
+        n_counted += 1
+        g = logged.setdefault((h, t), {})
+        dups += item in g
+        g[item] = (p, s, rank)
+    pairs = {k: Pair(k) for k in ("logged_vs_offline", "online_vs_logged", "online_vs_offline")}
+    late_rows, late_hours, unrecorded, rebuilt, errors, faults = 0, [], 0, [], [], []
+    not_logged, score_max, top_differ = 0, 0.0, []
+    for k, ((h, t), rows) in enumerate(sorted(logged.items())):
+        hh, tt = gate.ts(h), gate.ts(t)
+        rec = con.sql(
+            f"select * exclude (avail_at) from rec_av where avail_at <= {tt} and snapshot_at >= "
+            f"{gate.ts(h - timedelta(days=paper.GRADE_DAYS))} and snapshot_at <= {hh}"
+        ).to_arrow_table()
+        mart = con.sql(
+            f"select * exclude (avail_at) from mart_av where avail_at <= {tt} and snapshot_at > "
+            f"{gate.ts(h - shadow.RECENT_IDEAS)} and snapshot_at <= {hh}"
+        ).to_arrow_table()
+        span = f"bucket_start >= {gate.ts(h - shadow.PRICE_WINDOW)} and bucket_start < {hh}"
+        items = f"select item_id from mart_av where snapshot_at = {hh}"
+        prices = con.sql(
+            f"select * exclude (avail_at) from price_av where avail_at <= {tt} and {span} and "
+            f"item_id in ({items} and avail_at <= {tt})"
+        ).to_arrow_table()
+        late, none = con.sql(
+            f"select count(*) filter (where avail_at > {tt}), count(*) filter (where avail_at is "
+            f"null) from price_av where {span} and item_id in ({items})"
+        ).fetchone()
+        late_rows += late
+        unrecorded += none
+        if late:
+            late_hours.append({"hour": iso(h), "rows": late})
+        for b in sorted(builds):
+            if h - shadow.RECENT_IDEAS < b <= h and min(builds[b]) <= t < max(builds[b]):
+                rebuilt.append({"hour": iso(h), "mart_hour": iso(b)})
+        off, (win_gate, win_direct) = offline_hour(model, h, rec, mart, prices)
+        if win_gate != win_direct:
+            faults.append(f"{iso(h)}: the gate's record window holds {win_gate}, {win_direct} rows")
+        try:
+            on = {
+                o["item_id"]: o["p_model"]
+                for o in shadow.score_hour(model, shadow.hour_rows(h, mart, rec, prices))
+            }
+        except (ValueError, RuntimeError) as exc:
+            on = {}
+            errors.append(f"{iso(h)}: {exc}")
+        for item, (p, s, _rank) in rows.items():
+            q, qs = off.get(item, (None, None))
+            pairs["logged_vs_offline"].add(h, item, p, q)
+            pairs["online_vs_logged"].add(h, item, on.get(item), p)
+            pairs["online_vs_offline"].add(h, item, on.get(item), q)
+            if q is not None:
+                score_max = max(score_max, abs(s - qs))
+        not_logged += len(set(off) - set(rows))
+        ranked = sorted(
+            ((i, v[1]) for i, v in off.items() if v[0] is not None), key=lambda x: (-x[1], x[0])
+        )
+        mine = {i for i, _ in ranked[: model["top"]]}
+        theirs = {i for i, v in rows.items() if v[2] is not None and v[2] <= model["top"]}
+        if mine != theirs:
+            top_differ.append(iso(h))
+        if (k + 1) % 24 == 0:
+            say(f"  {k + 1} of {len(logged)} hours")
+    if faults:
+        raise Refused(f"the offline record window is not the record's: {faults[:3]}")
+    for e in errors[:10]:
+        warn(notes, f"(b) online diagnostic: {e}")
+    for r in rebuilt[:10]:
+        warn(
+            notes,
+            f"(b) mart hour {r['mart_hour']} was built again after hour {r['hour']} was "
+            "logged: the cache holds the later rows",
+        )
+    compared = pairs["logged_vs_offline"].rows
+    passed = compared == n_counted > 0 and not dups and pairs["logged_vs_offline"].mismatches == 0
+    out = {
+        "pass": passed,
+        "tolerance": TOL,
+        "hours": len(logged),
+        "counted_rows_in_shadow_days": n_counted,
+        "rows_compared": compared,
+        "duplicate_logged_rows": dups,
+        "pairs": {k: v.report() for k, v in pairs.items()},
+        "offline_rows_not_logged": not_logged,
+        "score_max_abs_diff_logged_vs_offline": score_max,
+        "top_hours_differing_logged_vs_offline": top_differ,
+        "inputs": inputs,
+        "price_rows_fetched_after_logged_at": late_rows,
+        "hours_with_price_rows_fetched_after_logged_at": late_hours,
+        "price_rows_with_no_manifest_record_in_logged_hours": unrecorded,
+        "mart_hours_built_again_after_logged_at": rebuilt,
+        "online_errors": errors,
+    }
+    say(
+        f"  hours {len(logged)}, counted rows {n_counted:,}, compared {compared:,}, duplicates "
+        f"{dups}, offline rows not logged {not_logged}"
+    )
+    say(
+        f"  price rows of the logged hours fetched after logged_at though their bucket is before "
+        f"the hour: {late_rows:,} (in {len(late_hours)} hours); with no manifest record: "
+        f"{unrecorded:,}"
+    )
+    for k, v in pairs.items():
+        say(
+            f"  {k}{' (deciding)' if k == 'logged_vs_offline' else ' (diagnostic)'}: rows "
+            f"{v.rows:,}, max |diff| {v.max_abs:.3g}, mismatches {v.mismatches} "
+            f"(missing {v.missing})"
+        )
+        for d, wh, wi, a, b in v.worst[:3]:
+            say(f"    {wh} item {wi}: {a} vs {b} (|diff| {d:.3g})")
+    say(
+        f"  reported: score max |diff| logged vs offline {score_max:.3g}; hours whose top "
+        f"{model['top']} differ: {len(top_differ)}"
+    )
+    say(f"(b): {'PASS' if passed else 'FAIL'}")
+    return out
+
+
 # --- judge -------------------------------------------------------------------------------------
 
 
@@ -828,7 +1184,9 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
     cover = coverage(con, runs, hours, notes)
     a1 = check_a1(con, runs, hours, cover["no_ideas"], notes)
     a2 = check_a2(runs, hours, before)
+    b = check_b(con, runs, model, lo, hi, notes)
     passed = a1["pass"] and a2["pass"]
+    failed = [k for k, ok in (("(a)", passed), ("(b)", b["pass"])) if not ok]
     result = {
         "registered_verdict": days == DAYS,
         "rehearsal": days != DAYS,
@@ -843,16 +1201,22 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
         "coverage": cover,
         "a1": a1,
         "a2": a2,
-        "b": "not built yet",
+        "b": b,
         "c": "not built yet",
         "a_pass": passed,
-        "verdict": "incomplete: (b) and (c) are not built yet",
+        "b_pass": b["pass"],
+        "verdict": (
+            f"fail on {' and '.join(failed)}; (c) is not built yet"
+            if failed
+            else "incomplete: (c) is not built yet"
+        ),
         "warnings": notes,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "shadow_verdict.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
     say(
-        f"(a): {'PASS' if passed else 'FAIL'}; verdict: {result['verdict']}"
+        f"(a): {'PASS' if passed else 'FAIL'}; (b): {'PASS' if b['pass'] else 'FAIL'}; "
+        f"verdict: {result['verdict']}"
         f"{'' if days == DAYS else ' (REHEARSAL, not the registered verdict)'}; "
         f"{len(notes)} warnings; written {out_dir / 'shadow_verdict.json'}"
     )
@@ -864,130 +1228,236 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
 ST_SHA = "49a4590e388b1892da0b2ee061fe18ec5d141fa168373350c291101da1a95ca4"
 MAIN = ["a" * 40, "b" * 40]
 BRANCH = "c" * 40
-T0 = datetime(2026, 12, 20, 18, tzinfo=UTC)  # first hour; the first shadow day is 21 December
+PRE = datetime(2026, 12, 19, tzinfo=UTC)  # the first idea hour, scored by one backfill run
+T0 = datetime(2026, 12, 20, 18, tzinfo=UTC)  # first hourly run; the first shadow day is 21 December
 LAST = datetime(2026, 12, 24, 0, tzinfo=UTC)  # covers the record of 22 December's hours
+D1 = datetime(2026, 12, 21, tzinfo=UTC)
+FIVE = timedelta(minutes=5)
+SIDE = D1 + 6 * HOUR  # item 2 changes sides here: the record lags, the mart gives the side
+LATE_HOUR = D1 + 15 * HOUR  # the bucket before it is fetched after this hour and the next log
+LATE_BUCKET = LATE_HOUR - FIVE
+LATE_FETCH = LATE_HOUR + HOUR + timedelta(minutes=30)
+WAIT_HOUR = D1 + 20 * HOUR  # its run leaves hour - 25 h waiting; the next run covers it
+REBUILT = D1 + 30 * HOUR  # built again 2 hours later, after two logged hours that read it
+_WORLD = []
+
+
+def st_idea(h, n, item):
+    """A casual-v1 idea row of the mart with every column the shadow and the gate read."""
+    buy = {1: 1000 + n % 7, 2: 50_000 + 10 * (n % 5), 3: 200}[item]
+    sell = buy + {1: 30 + n % 3, 2: 900, 3: 1}[item]
+    qty = 100 * item + n % 11
+    return {
+        "snapshot_at": h,
+        "snapshot_date": h.date(),
+        "item_id": item,
+        "policy_id": "casual-v1",
+        "is_idea": True,
+        "idea_rank": (item + n) % 3 + 1,
+        "members": {1: True, 2: h < SIDE, 3: False}[item],
+        "data_grade": "A" if (n + item) % 2 else "B",
+        "buy_price": buy,
+        "sell_price": sell,
+        "feasible_quantity": qty,
+        "net_gp": (sell - buy) * qty // 2,
+    }
+
+
+def st_record(i, n):
+    """The record row paper.score_paper would write for idea `i`."""
+    bought = i["feasible_quantity"] if (n * i["item_id"]) % 4 else 0
+    gp = ((n * 7 + i["item_id"] * 3) % 5 - 1) * 100 if bought else 0
+    return {
+        **{k: i[k] for k in ("snapshot_at", "snapshot_date", "item_id", "policy_id")},
+        **{k: i[k] for k in ("idea_rank", "members", "data_grade", "buy_price", "sell_price")},
+        "scorer_version": "paper-v1",
+        "published": i["idea_rank"] <= 100,
+        "not_flippable": False,
+        "horizon": i["snapshot_at"] + timedelta(hours=24, minutes=15),
+        "feasible_quantity": i["feasible_quantity"],
+        "promised_gp": i["net_gp"],
+        "bought_qty": bought,
+        "realised_gp": gp,
+        "outcome": "loss" if gp < 0 else ("win" if gp > 0 else "flat"),
+        "outage_buckets": 0,
+    }
+
+
+def st_scores(model, h, w, skip_record=None, skip_bucket=None):
+    """Hour h scored by ge_intel.shadow on the inputs the fixture states were there: the mart's
+    26 hours, the record to h - 25 h and the prices before h, less one record hour or bucket."""
+    ideas = [i for i in w["ideas"] if h - shadow.RECENT_IDEAS < i["snapshot_at"] <= h]
+    record = [r for r in w["record"] if r["snapshot_at"] <= h - 25 * HOUR]
+    prices = [p for p in w["prices"] if p["bucket_start"] < h]
+    return shadow.score_hour(
+        model,
+        shadow.hour_rows(
+            h,
+            pa.Table.from_pylist(ideas),
+            pa.Table.from_pylist([r for r in record if r["snapshot_at"] != skip_record]),
+            pa.Table.from_pylist([p for p in prices if p["bucket_start"] != skip_bucket]),
+        ),
+    )
 
 
 def st_world():
-    """Hourly runs from T0 to LAST shaped as tasks.hourly writes them, three ideas an hour, a
-    record row per idea, a manifest bucket and a price per 5 minutes of one hour, and three
-    shadow rows for every hour."""
+    """Hourly runs from T0 to LAST shaped as tasks.hourly writes them (build_snapshot,
+    publish, score_paper, shadow_casual_v2), three ideas an hour from PRE with their record
+    rows, 5-minute prices and manifest buckets from 7 days before T0, and the shadow rows
+    ge_intel.shadow scores for every hour. Late inputs: one bucket, one record hour (a waiting
+    hour) and a mart hour built twice. Built once; each call returns a copy."""
+    import copy
+
+    if not _WORLD:
+        _WORLD.append(st_build())
+    return copy.deepcopy(_WORLD[0])
+
+
+def st_build():
+    import math
+
+    model = shadow.load_model()
     runs, rows, ideas, record = [], [], [], []
+
+    def run(rid, task, h, start, end, detail, n=0):
+        runs.append(
+            {
+                "run_id": rid,
+                "task": task,
+                "interval_start": h - HOUR,
+                "interval_end": h,
+                "started_at": start,
+                "finished_at": end,
+                "status": "success",
+                "detail": detail,
+                "code_version": MAIN[n % 2],
+                "orchestrator": "github-actions",
+            }
+        )
+
+    h, n = PRE, 0
+    while h <= LAST:
+        n += 1
+        ideas += [st_idea(h, n, item) for item in (1, 2, 3)]
+        if h <= LAST - 25 * HOUR:
+            record += [st_record(i, n) for i in ideas[-3:]]
+        if h < T0:
+            run(
+                f"pre-{n}",
+                "build_snapshot",
+                h,
+                h + 2 * timedelta(minutes=1),
+                h + FIVE,
+                {"ideas": 3},
+            )
+        h += HOUR
+    first_hour = T0 - 25 * HOUR
+    run(
+        "pre-score",
+        "score_paper",
+        T0 - HOUR,
+        T0 - timedelta(minutes=40),
+        T0 - timedelta(minutes=30),
+        {"hours_scored": 1, "first_hour": iso(PRE), "last_hour": iso(first_hour - HOUR)},
+    )
+    buckets, prices = [], []
+    b, k = T0 - 7 * DAY, 0
+    while b < LAST:
+        fetched = LATE_FETCH if b == LATE_BUCKET else b + FIVE + timedelta(minutes=3)
+        buckets.append(
+            {
+                "bucket_start": b,
+                "bucket_date": b.date(),
+                "item_count": 3,
+                "trailing_median_items": 3.0,
+                "status": "ok",
+                "regime_id": "x",
+                "raw_key": "k",
+                "raw_sha256": "x",
+                "fetched_at": fetched,
+            }
+        )
+        for item in (1, 2, 3):
+            if item == 3 and k % 2:
+                continue
+            base = {1: 1015.0, 2: 50_400.0, 3: 200.5}[item]
+            wave = 1 + 0.01 * math.sin(k / 7 + item) + 0.002 * math.sin(k / 3)
+            prices.append(
+                {
+                    "bucket_start": b,
+                    "bucket_date": b.date(),
+                    "item_id": item,
+                    "avg_high_price": base * wave * 1.01,
+                    "high_volume": 1 + (k * item) % 5,
+                    "avg_low_price": None if item == 2 and k % 13 == 0 else base * wave,
+                    "low_volume": 1 + (k + item) % 4,
+                    "regime_id": "x",
+                    "raw_sha256": "x",
+                }
+            )
+        b, k = b + FIVE, k + 1
     h, n = T0, 0
     while h <= LAST:
         n += 1
         rid = f"gha-{n}-1"
         s0 = h + timedelta(minutes=10, seconds=1)
-
-        def run(task, start, end, detail, status="success", rid=rid, h=h, n=n):
-            runs.append(
-                {
-                    "run_id": rid,
-                    "task": task,
-                    "interval_start": h - HOUR,
-                    "interval_end": h,
-                    "started_at": start,
-                    "finished_at": end,
-                    "status": status,
-                    "detail": detail,
-                    "code_version": MAIN[n % 2],
-                    "orchestrator": "github-actions",
+        m = timedelta(minutes=1)
+        build_end = h + 7 * m + timedelta(seconds=50)
+        run(rid, "build_snapshot", h, h + 7 * m + timedelta(seconds=10), build_end, {"ideas": 3}, n)
+        if h == REBUILT:
+            run("rebuild", "build_snapshot", h, h + 2 * HOUR, h + 2 * HOUR + m, {"ideas": 3})
+        run(rid, "publish", h, h + 8 * m, h + 9 * m, {"deployed": True}, n)
+        p = h - 25 * HOUR
+        scored = {"hours_scored": 1, "ideas_scored": 3, "first_hour": iso(p), "last_hour": iso(p)}
+        if h == WAIT_HOUR:
+            scored = {"hours_scored": 0, "ideas_scored": 0}
+        if h == WAIT_HOUR + HOUR:
+            scored["first_hour"] = iso(p - HOUR)
+        run(rid, "score_paper", h, h + 9 * m, s0, {**scored, "waiting": [], "deferred": 0}, n)
+        if h == WAIT_HOUR:
+            runs[-1]["detail"]["waiting"] = [iso(p)]
+        logged_at = s0 + timedelta(seconds=0.1)
+        for r in st_scores(
+            model,
+            h,
+            {"ideas": ideas, "record": record, "prices": prices},
+            skip_record=p if h == WAIT_HOUR else None,
+            skip_bucket=LATE_BUCKET if logged_at < LATE_FETCH else None,
+        ):
+            rows.append(
+                r
+                | {
+                    "snapshot_date": h.date(),
+                    "model_version": model["model_version"],
+                    "artefact_sha256": model["sha256"],
+                    "logged_at": logged_at,
                 }
             )
-
-        run("publish", h + timedelta(minutes=8), h + timedelta(minutes=9), {"deployed": True})
-        p = h - timedelta(hours=25)
         run(
-            "score_paper",
-            h + timedelta(minutes=9),
-            s0,
-            {
-                "hours_scored": 1,
-                "ideas_scored": 3,
-                "first_hour": iso(p),
-                "last_hour": iso(p),
-                "waiting": [],
-                "deferred": 0,
-            },
-        )
-        run(
+            rid,
             "shadow_casual_v2",
+            h,
             s0,
             s0 + timedelta(seconds=30),
             {"hour": iso(h), "logged": 3, "model_version": REGISTERED_VERSION},
+            n,
         )
         run(
+            rid,
             "hourly",
-            h + timedelta(minutes=7),
+            h,
+            h + 7 * m,
             s0 + timedelta(seconds=31),
             {"failed_task": None, "missed_hour": None, "deferred": [], "commits": []},
+            n,
         )
-        for item in (1, 2, 3):
-            ideas.append(
-                {
-                    "snapshot_at": h,
-                    "snapshot_date": h.date(),
-                    "item_id": item,
-                    "policy_id": "casual-v1",
-                    "is_idea": True,
-                    "idea_rank": item,
-                }
-            )
-            record.append(
-                {
-                    "snapshot_at": h,
-                    "snapshot_date": h.date(),
-                    "item_id": item,
-                    "policy_id": "casual-v1",
-                    "scorer_version": "paper-v1",
-                    "horizon": h + timedelta(hours=24, minutes=15),
-                    "outage_buckets": 0,
-                }
-            )
-            rows.append(
-                {
-                    "snapshot_at": h,
-                    "snapshot_date": h.date(),
-                    "item_id": item,
-                    "idea_rank": item,
-                    "p_model": 0.5,
-                    "p_baseline": 0.5,
-                    "loss_size": 1.0,
-                    "score": 1.0,
-                    "candidate_rank": item,
-                    "model_version": REGISTERED_VERSION,
-                    "artefact_sha256": ST_SHA,
-                    "logged_at": s0 + timedelta(seconds=0.1),
-                }
-            )
         h += HOUR
-    buckets = [
-        {
-            "bucket_start": T0 + k * timedelta(minutes=5),
-            "bucket_date": T0.date(),
-            "item_count": 1,
-            "trailing_median_items": 1.0,
-            "status": "ok",
-            "regime_id": "x",
-            "raw_key": "k",
-            "raw_sha256": "x",
-            "fetched_at": T0 + (k + 1) * timedelta(minutes=5) + timedelta(minutes=3),
-        }
-        for k in range(12)
-    ]
-    prices = [
-        {
-            **{k: b[k] for k in ("bucket_start", "bucket_date")},
-            "item_id": 1,
-            "avg_high_price": 2.0,
-            "high_volume": 1,
-            "avg_low_price": 1.0,
-            "low_volume": 1,
-            "regime_id": "x",
-            "raw_sha256": "x",
-        }
-        for b in buckets
-    ]
+    # The fixture's late inputs matter: scored with them, these hours' p_model would move.
+    late = []
+    for h in (LATE_HOUR, LATE_HOUR + HOUR, WAIT_HOUR):
+        full = st_scores(model, h, {"ideas": ideas, "record": record, "prices": prices})
+        mine = {r["item_id"]: r["p_model"] for r in rows if r["snapshot_at"] == h}
+        late.append(max(abs(mine[r["item_id"]] - r["p_model"]) for r in full))
     return {
         "runs": runs,
         "rows": rows,
@@ -995,13 +1465,13 @@ def st_world():
         "record": record,
         "buckets": buckets,
         "prices": prices,
+        "late_effect": late,
     }
 
 
 def st_write(w, root):
     """Write the world through a local Lake as the code does, then pull it as paper.pull does:
     each table read whole (partition columns included) into one parquet file, plus pull.json."""
-    import pyarrow as pa
     import pyarrow.parquet as pq
     from deltalake import DeltaTable
 
@@ -1018,12 +1488,24 @@ def st_write(w, root):
         mode="append",
         partition_by=["snapshot_date"],
     )
-    ts, day = pa.timestamp("us", tz="UTC"), pa.date32()
-    key = [("snapshot_at", ts), ("snapshot_date", day), ("item_id", pa.int32())]
-    key += [("policy_id", pa.string())]
-    ideas = pa.schema([*key, ("is_idea", pa.bool_()), ("idea_rank", pa.int64())])
+    day, i64, s = pa.date32(), pa.int64(), pa.string()
+    key = [("snapshot_at", ARROW_TS), ("snapshot_date", day), ("item_id", pa.int32())]
+    key += [("policy_id", s), ("idea_rank", i64), ("members", pa.bool_()), ("data_grade", s)]
+    key += [("buy_price", i64), ("sell_price", i64), ("feasible_quantity", i64)]
+    ideas = pa.schema([*key, ("is_idea", pa.bool_()), ("net_gp", i64)])
     record = pa.schema(
-        [*key, ("scorer_version", pa.string()), ("horizon", ts), ("outage_buckets", pa.int32())]
+        [
+            *key,
+            ("scorer_version", s),
+            ("published", pa.bool_()),
+            ("not_flippable", pa.bool_()),
+            ("horizon", ARROW_TS),
+            ("promised_gp", i64),
+            ("bought_qty", i64),
+            ("realised_gp", i64),
+            ("outcome", s),
+            ("outage_buckets", pa.int32()),
+        ]
     )
     lake.write(SNAPSHOT, pa.Table.from_pylist(w["ideas"], ideas), partition_by=["snapshot_date"])
     lake.write(RECORD, pa.Table.from_pylist(w["record"], record), partition_by=["snapshot_date"])
@@ -1386,7 +1868,7 @@ def main():
         traceback.print_exc()
         say("CRASHED: no verdict (exit 2, not a failed check).")
         return 2
-    return 0 if result["a_pass"] else 1
+    return 0 if result["a_pass"] and result["b_pass"] else 1
 
 
 if __name__ == "__main__":
