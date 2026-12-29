@@ -404,6 +404,12 @@ def test_run_limited_stops_a_slow_child():
     assert time.monotonic() - t0 < 20
 
 
+def test_run_limited_answers_and_carries_a_fault_back():
+    assert anomaly_feed.run_limited(60, int, "2") == 2
+    with pytest.raises(RuntimeError, match="ValueError"):
+        anomaly_feed.run_limited(60, int, "x")
+
+
 def test_the_child_process_path_reads_and_scans_a_lake(tmp_path):
     """The spawned child gets its arguments and returns its answer intact (pickling, imports)."""
     lake = Lake(root=str(tmp_path), store=LocalStore(tmp_path))

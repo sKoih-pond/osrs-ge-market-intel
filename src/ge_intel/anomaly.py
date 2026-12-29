@@ -1,6 +1,7 @@
 """Anomaly scan v1 (AT6): market moves that persist, with data faults held back by reason.
 
-Offline in this step: nothing in the hourly path imports it.
+The hourly path runs it only inside `anomaly_feed.feed` (tests/test_anomaly.py). The feed never
+raises: a fault or a timeout publishes it as unavailable, and the hour still goes live.
 
 An hour is labelled by its start, so hour `T` covers the buckets in [T, T + 1h). The mart's
 `snapshot_at` is the end of its price hour, so its Data grade for hour `T` is the row with
@@ -309,8 +310,10 @@ def scan(
 ) -> tuple[pa.Table, pa.Table]:
     """Alerts and held-back candidates for the hours in [start, end), in one DuckDB pass.
 
-    `prices` is silver `prices_5m` and should start at least 8 days before `start` (7 days of
-    history for the hour before `start`, plus the trailing day the outage rule needs).
+    `prices` is silver `prices_5m` and should start at least `HISTORY_HOURS` + 1 hours before
+    `start` (7 days of history for the hour before `start`), as the feed reads it. With
+    `outages`, an earlier start changes only `run_hours`. Without them, the trailing day the
+    outage rule needs falls inside that history.
     `outages` holds the manifest's outage bucket starts; without it they are derived from the
     prices. `grades` holds (item_id, hour, data_grade) with the hour labelled by its start.
     """

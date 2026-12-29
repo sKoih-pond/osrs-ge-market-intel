@@ -45,6 +45,7 @@ import pyarrow.parquet as pq
 from ge_intel import anomaly
 from ge_intel.build import SNAPSHOT
 from ge_intel.ingest import PRICES
+from ge_intel.paper import _dates
 from ge_intel.policies import CASUAL_V1
 from ge_intel.timegrid import HOUR, iso
 
@@ -55,8 +56,8 @@ READ_WINDOW = timedelta(hours=anomaly.HISTORY_HOURS + FEED_HOURS + 1)
 MAX_EPISODES = 100  # the strongest are listed; the counts cover every episode
 GRADED = ("A", "B")
 SWITCH = "GE_ANOMALY_FEED"  # "off" publishes the feed as unavailable: the kill switch
-# The reads and the scan, stopped after this long: measured at about 10 to 12 s in all on a
-# laptop over production's file layout. Never past the run's budget (tasks.RUN_BUDGET): the
+# The reads and the scan, stopped after this long; docs/runbook.md ("Unusual price moves (AT6)")
+# has the runner's times against it. Never past the run's budget (tasks.RUN_BUDGET): the
 # feed runs before the deploy, and the deploy needs the minutes the budget leaves before the
 # step's 12-minute timeout, or the hour itself is lost.
 LIMIT = timedelta(seconds=90)
@@ -82,10 +83,6 @@ class FeedUnavailable(RuntimeError):
 
 
 # --------------------------------------------------------------------------- reads
-
-
-def _dates(first: datetime, last: datetime) -> list:
-    return [first.date() + timedelta(days=d) for d in range((last.date() - first.date()).days + 1)]
 
 
 def read_prices(lake, end: datetime) -> pa.Table:
