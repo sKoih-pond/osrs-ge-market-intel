@@ -1,6 +1,8 @@
-"""The methodology page's data (AT7): totals and weeks of the published record, and one file
-per day with every published idea and its outcome."""
+"""The paper record (AT7): the methodology page's totals and weeks, one file per day with every
+scored idea and its outcome, and how the site words and prints the record."""
 
+import csv
+import re
 from datetime import UTC, datetime, timedelta
 
 import pyarrow as pa
@@ -96,3 +98,22 @@ def test_a_page_data_fault_never_stops_the_publish(monkeypatch):
     record, days = publish.paper_page(None, AS_OF, gen)
     assert record["available"] is False and days == {}
     publish.validate("paper", record)
+
+
+def test_the_page_names_the_items_the_record_leaves_out():
+    # The record never scores an item in the not_flippable seed, so the page's description and
+    # lede must not say that every published idea is replayed.
+    names = [r["item_name"] for r in csv.DictReader(paper.SEED.read_text().splitlines())]
+    page = (publish.ROOT / "site/src/ge/methodology/index.html").read_text()
+    description = re.search(r'<meta name="description" content="([^"]*)">', page)[1]
+    lede = re.search(r'<p class="lede">(.*?)</p>', page)[1]
+    for text in (description, lede):
+        assert "except" in text and all(f"the {name}'s" in text for name in names), text
+
+
+def test_the_cards_print_the_kept_share_to_one_decimal_place():
+    # Every kept share the site shows goes through pct(), so a card reads "100.0%", as the
+    # record's totals do, and not "100%".
+    js = (publish.ROOT / "site/src/ge/app.js").read_text()
+    shown = re.findall(r"\$\{([^{}]*share_kept_percent[^{}]*)\}", js)
+    assert shown and all(s.startswith("pct(") for s in shown), shown
