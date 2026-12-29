@@ -1,6 +1,8 @@
 """casual-v2's shadow week, judged exactly as docs/registrations/casual-v2-shadow.md says (with
 docs/registrations/casual-v2.md for check c). Read only: it reads a pulled copy of the lake and
-writes nothing but OUTDIR/shadow_verdict.json.
+writes nothing but OUTDIR/verdict.json and OUTDIR/verdict.md, aggregates only (no item-level
+row, no item id): every figure, each clause's pass or fail, the verdict by the registration's
+(d), the SHA-256 of every input and the probe's git commit.
 
 Run it at 4291d03, or at any commit where src/ge_intel/shadow.py,
 docs/research/probes/prediction_gate.py and docs/research/probes/shadow_parity.py are unchanged
@@ -18,10 +20,9 @@ against pull.json first. FILE holds the full SHAs of `git rev-list --first-paren
 drops rows through the code_version clause), one per line. --days other than 7 is a rehearsal:
 the output says so and it is never the registered verdict.
 
-Exit codes: 0 every check built so far passes, 1 one fails, 2 refused or crashed (a trap, a
-contract fault or an error; no verdict file is left in OUTDIR). Built so far: the counted rows
-and the shadow days, the exclusion table, the traps, the record's coverage, checks (a)1, (a)2
-and (b). Check (c) is not built yet, so a week passing (a) and (b) reads "incomplete".
+Exit codes: 0 the shadow passes ((a)1, (a)2, (b), (c)1 and (c)2 all hold), 1 it fails, 2
+refused or crashed (a trap, a contract fault, a week that cannot be judged yet or an error; no
+verdict file is left in OUTDIR).
 
 Readings of the registration (each is printed in the output too):
 - The counted view and the first-day query run verbatim: the probe's copy must equal the
@@ -70,12 +71,38 @@ Readings of the registration (each is printed in the output too):
 - (b) is decided by logged against offline: one counted row more than 1e-6 apart, or missing,
   fails it. ge_intel.shadow scoring the same inputs is printed against both as a diagnostic
   only, as are score and top 10 differences.
+- (c) is prediction_gate.py's own code on the shadow days: build_records and build_features over
+  the whole paper-v1 casual-v1 record give `feat` (the record's published ideas not on the
+  not_flippable seed, with y = realised GP above 0), and the evaluated ideas are the feat rows
+  at the counted rows' keys, with the logged p_model and candidate_rank. The two sets must be
+  equal, with the same idea_rank, one record row a key and no null GP, or (c) cannot be
+  judged. Only logged hours count, on both sides: an hour with no counted row is in neither.
+- (c)'s candidate is candidate_rank 1 to 10, checked to be 1 to min(10, ideas) once each an
+  hour; casual-v1 is idea_rank 1 to 10 of the same feat rows, so an hour where the bond held a
+  rank gives nine picks (prediction_gate.rankings). The gain, its interval
+  (prediction_gate.boot: 2,000 day-block resamples of the days with a counted hour, seed
+  20261219) and the Brier scores are prediction_gate.evaluate's; the clauses are its gate
+  result ((c)1 the rounded lower end above 0, as the gate decided). Fewer days than --days is
+  warned about. The daily gains are recomputed by plain SQL over the counted rows and the
+  record, and must agree.
+- (c)2's baseline is prediction-baseline-v1 at the artefact's alpha, calibrated by
+  prediction_gate.calibrators' map for each idea's Monday week. Every evaluated idea needs a
+  calibrated baseline ("on the same ideas"), or (c) cannot be judged. The logged p_baseline's
+  Brier is reported, not deciding.
+- A week that cannot be judged on (c) refuses when (a) and (b) pass; when they fail, the
+  verdict fails on them and (c) is reported as not judgeable.
+- Matched first (prediction_gate.matched_first) and a cross-check (the shadow days' record
+  rows against paper.score run here on the cache, rows differing on bought_qty, realised_gp,
+  outcome or horizon) are reported only; neither chooses a figure, and either may read "not
+  computed". score_paper scored each hour once with the prices it had and its run's end as the
+  data end, so late price rows can make rows differ without a fault.
 """
 
 import argparse
 import json
 import re
 import statistics
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -106,6 +133,7 @@ HOLD_MAX = timedelta(minutes=4)
 BEFORE = timedelta(minutes=10)
 LOGGED_SHARE = 0.95
 SHA40 = re.compile(r"[0-9a-f]{40}")
+ITEM = re.compile(r"\bitem \d+")  # item-level data: never printed or written
 
 # table -> the view it is loaded as; the file is the table name with "/" as "__"
 TABLES = {
@@ -134,6 +162,7 @@ COLUMNS = {
         "members": "bool",
         "idea_rank": "int64",
         "data_grade": "string",
+        "published": "bool",
         "buy_price": "int64",
         "sell_price": "int64",
         "feasible_quantity": "int64",
@@ -201,8 +230,9 @@ class Refused(Exception):
 
 
 def say(*lines):
+    """Print, naming no item: the output holds aggregates only."""
     for line in lines:
-        print(line, flush=True)
+        print(ITEM.sub("an item", str(line)), flush=True)
 
 
 def warn(notes, text):
@@ -1139,8 +1169,8 @@ def check_b(con, runs, model, lo, hi, notes):
             f"{v.rows:,}, max |diff| {v.max_abs:.3g}, mismatches {v.mismatches} "
             f"(missing {v.missing})"
         )
-        for d, wh, wi, a, b in v.worst[:3]:
-            say(f"    {wh} item {wi}: {a} vs {b} (|diff| {d:.3g})")
+        for d, wh, _item, _a, _b in v.worst[:3]:
+            say(f"    worst: hour {wh}, |diff| {d:.3g}")
     say(
         f"  reported: score max |diff| logged vs offline {score_max:.3g}; hours whose top "
         f"{model['top']} differ: {len(top_differ)}"
@@ -1149,12 +1179,474 @@ def check_b(con, runs, model, lo, hi, notes):
     return out
 
 
+# --- check (c) ---------------------------------------------------------------------------------
+
+C_COLS = ("bought_qty", "realised_gp", "outcome", "horizon")  # the cross-check's columns
+
+
+class NotJudgeable(Refused):
+    """(c) cannot be computed as registered on these inputs."""
+
+
+def c_connect(cache, lo, hi):
+    """prediction_gate.connect's inputs over the pulled files: `scored` is the whole paper-v1
+    casual-v1 record (the baseline's record windows and calibration maps reach weeks back),
+    `ideas` the mart's casual-v1 idea rows of the shadow days only (matched first and the
+    cross-check rescore nothing else), `publishes` and `prices` as paper.connect_cache has them."""
+    con = duckdb.connect()
+    con.sql("set TimeZone = 'UTC'")
+    path = {n: cache / f"{n.replace('/', '__')}.parquet" for n in TABLES}
+    con.sql(
+        f"create table scored as select * from read_parquet('{path['gold/paper_record']}') "
+        f"where scorer_version = '{paper.SCORER_VERSION}' and policy_id = '{CASUAL_V1.id}'"
+    )
+    con.sql(
+        "create view prices as select bucket_start, item_id, avg_high_price, high_volume, "
+        f"avg_low_price, low_volume from read_parquet('{path['silver/prices_5m']}')"
+    )
+    con.sql(
+        f"create view ideas as select * from read_parquet('{path['gold/market_snapshot']}') "
+        f"where is_idea and policy_id = '{CASUAL_V1.id}' and snapshot_at >= {gate.ts(lo)} "
+        f"and snapshot_at < {gate.ts(hi)}"
+    )
+    con.sql(
+        "create view publishes as select interval_end as snapshot_at, min(finished_at) as "
+        f"published_at from read_parquet('{path['ops/task_runs']}') "
+        "where task = 'publish' and status = 'success' group by 1"
+    )
+    paper.register_not_flippable(con)
+    return con
+
+
+def c_pool(con, logged, alpha, last_hour):
+    """The evaluated ideas: the gate's own `feat` rows (the record's published ideas not on the
+    not_flippable seed, with y, realised GP, horizon and the baseline's record) at the counted
+    rows' keys, each with its logged p_model, p_baseline and candidate_rank, and
+    prediction-baseline-v1 calibrated by the map of its Monday week (prediction_gate). `logged`:
+    (snapshot_at, item_id) -> (p_model, p_baseline, candidate_rank, idea_rank) of the counted
+    shadow-day rows. The candidate's picks come from candidate_rank: `_score` is set so that the
+    gate's ranking by score is the logged rank."""
+    dup = con.sql(
+        "select count(*) from (select snapshot_at, item_id from scored group by all "
+        "having count(*) > 1)"
+    ).fetchone()[0]
+    if dup:
+        raise NotJudgeable(f"{dup} (snapshot_at, item_id) keys are in the paper-v1 record twice")
+    gate.build_records(con, last_hour)
+    gate.build_features(con)
+    cols = [c[0] for c in con.sql("describe feat").fetchall()]
+    rows = [dict(zip(cols, t, strict=True)) for t in con.sql("select * from feat").fetchall()]
+    for r in rows:
+        r["_p0"] = {alpha: gate.p0_of(r, alpha)}
+    hours = {h for h, _ in logged}
+    weeks = sorted({gate.monday(h) for h in hours})
+    cals = gate.calibrators(rows, weeks, alpha)
+    ev = [r for r in rows if r["snapshot_at"] in hours]
+    mine = {(r["snapshot_at"], r["item_id"]) for r in ev}
+    if mine != set(logged):
+        raise NotJudgeable(
+            f"the counted rows and the record's published flippable ideas of the counted hours "
+            f"differ: {len(set(logged) - mine)} counted rows have no such record row, "
+            f"{len(mine - set(logged))} record rows have no counted row"
+        )
+    bad_rank, null = 0, 0
+    for r in ev:
+        p, pb, rank, logged_rank = logged[(r["snapshot_at"], r["item_id"])]
+        bad_rank += logged_rank != r["idea_rank"]
+        null += r["realised_gp"] is None or p is None
+        c = cals.get(gate.monday(r["snapshot_at"]))
+        r["_p"], r["_p_logged_baseline"], r["_rank"] = p, pb, rank
+        r["_score"] = -rank if rank is not None else float("-inf")
+        r["_p0v"] = r["_p0"][alpha]
+        r["_pcal"] = gate.calibrate(c, r["_p0v"]) if c and r["_p0v"] is not None else None
+        r["_rate"] = c[2] if c else None
+    if bad_rank:
+        raise NotJudgeable(f"{bad_rank} counted rows' idea_rank is not the record's")
+    if null:
+        raise NotJudgeable(f"{null} evaluated ideas have no realised GP or no logged p_model")
+    in_top = con.sql(
+        "select count(distinct snapshot_at) from scored where published and not_flippable and "
+        f"idea_rank <= {gate.TOP} and snapshot_at in (select unnest(?))",
+        params=[sorted(hours)],
+    ).fetchone()[0]
+    maps = {
+        str(w.date()): None if c is None else {"ideas": c[3], "days": c[4], "blocks": len(c[0])}
+        for w, c in cals.items()
+    }
+    return ev, {"calibration_maps": maps, "hours_with_bond_in_top_10": in_top}
+
+
+def c_measures(ev, days):
+    """Every measure of casual-v2.md's gate on the evaluated ideas, by prediction_gate.evaluate,
+    and the two clauses from its unrounded gate result, after checking what evaluate cannot
+    see: the candidate's picks are exactly the logged ranks 1 to 10, and every idea has a
+    calibrated baseline (so the two Brier scores are on the same ideas)."""
+    if not ev:
+        raise NotJudgeable("no evaluated ideas")
+    by_hour = {}
+    for r in ev:
+        by_hour.setdefault(r["snapshot_at"], []).append(r)
+    bad = [
+        iso(h)
+        for h, rs in by_hour.items()
+        if sorted(r["_rank"] for r in rs if r["_rank"] is not None)
+        != list(range(1, min(gate.TOP, len(rs)) + 1))
+    ]
+    if bad:
+        raise NotJudgeable(f"{len(bad)} hours' candidate_rank is not 1 to 10 once each: {bad[:3]}")
+    short = sum(1 for r in ev if r["_pcal"] is None)
+    if short:
+        raise NotJudgeable(
+            f"(c)2: {short} of {len(ev)} ideas have no calibrated baseline (no map for their "
+            "week, or no record at their hour)"
+        )
+    out, keys = gate.evaluate(ev)
+    for h, (cand, _base) in keys.items():
+        picked = {(h, r["item_id"]) for r in by_hour[h] if r["_rank"] is not None}
+        if set(cand) != picked:
+            raise NotJudgeable(f"{iso(h)}: the gate's top 10 is not the logged candidate_rank")
+    ys = [r["y"] for r in ev]
+    g = out["gate"]
+    c1 = {
+        "pass": g["gain_lower_end_above_0"],
+        "mean_daily_gain": out["mean_daily_gain"],
+        "ci90": out["gain_ci90"],
+        "lower_end": out["gain_ci90"][0],
+        "share_of_resamples_above_0": out["bootstrap"]["share_of_resamples_above_0"],
+        "days": out["days"],
+        "days_expected": days,
+        "resamples": gate.REPS,
+        "seed": gate.SEED,
+    }
+    c2 = {
+        "pass": g["brier_no_worse"],
+        "brier_model": out["brier_model"],
+        "brier_baseline_calibrated": out["brier_baseline_calibrated"],
+        "ideas": out["ideas_with_baseline"],
+    }
+    reported = {
+        "brier_logged_p_baseline_not_deciding": round(
+            gate.brier([r["_p_logged_baseline"] for r in ev], ys), 5
+        ),
+        "brier_baseline_p0": out["brier_baseline_p0"],
+        "baseline_brier_skill": out["baseline_brier_skill"],
+        "precision_at_10_candidate": out["precision_at_10_candidate"],
+        "precision_at_10_casual_v1": out["precision_at_10_casual_v1"],
+        "auc_model": out["auc_model"],
+        "auc_baseline": out["auc_baseline"],
+        "log_loss_model": out["log_loss_model"],
+        "log_loss_baseline": out["log_loss_baseline"],
+        "base_rate": out["base_rate"],
+        "casual_v1_hours_short_of_10": out["casual_v1_filled_from_rank_11"]["hours_short_of_10"],
+    }
+    return {"c1": c1, "c2": c2, "pass": g["pass"], "reported": reported, "measures": out}, keys
+
+
+def plain_gains(con, lo, hi):
+    """The daily gains again, by plain SQL over the counted rows and the record: the candidate's
+    candidate_rank 1 to 10 against casual-v1's idea_rank 1 to 10 of the same counted rows."""
+    return {
+        str(d): g
+        for d, g in con.sql(
+            f"""select c.snapshot_at::date d,
+                sum(case when c.candidate_rank <= {gate.TOP} then r.realised_gp else 0 end)
+                - sum(case when r.idea_rank <= {gate.TOP} then r.realised_gp else 0 end)
+            from counted c join paper_record r using (snapshot_at, item_id)
+            where r.scorer_version = '{paper.SCORER_VERSION}' and r.policy_id = '{CASUAL_V1.id}'
+              and c.snapshot_at >= {gate.ts(lo)} and c.snapshot_at < {gate.ts(hi)}
+            group by 1"""
+        ).fetchall()
+    }
+
+
+def cross_check(con, lo, hi, ev):
+    """Reported only: the shadow days' record rows against paper.score run here on the cache's
+    mart rows, publish times and prices. score_paper scored each hour once, with the prices it
+    had and its run's end as the data end; here the data end is the cache's newest bucket."""
+    end = paper.data_end(con)
+    con.sql(
+        "create temp table local_score as select snapshot_at, item_id, "
+        f"{', '.join(C_COLS)} from ({paper.score_sql(CASUAL_V1, end)})"
+    )
+    con.register(
+        "c_keys",
+        pa.table(
+            {
+                "snapshot_at": pa.array([r["snapshot_at"] for r in ev], ARROW_TS),
+                "item_id": pa.array([r["item_id"] for r in ev], pa.int32()),
+            }
+        ),
+    )
+    differ = " or ".join(f"r.{c} is distinct from l.{c}" for c in C_COLS)
+    per_col = ", ".join(
+        f"count(*) filter (where r.item_id is not null and l.item_id is not null and "
+        f"r.{c} is distinct from l.{c}) {c}"
+        for c in C_COLS
+    )
+    q = f"""
+    with r as (select * from scored
+               where snapshot_at >= {gate.ts(lo)} and snapshot_at < {gate.ts(hi)})
+    select count(*) filter (where r.item_id is not null) record_rows,
+        count(*) filter (where l.item_id is not null) local_rows,
+        count(*) filter (where l.item_id is null) only_in_record,
+        count(*) filter (where r.item_id is null) only_in_local,
+        count(*) filter (where r.item_id is not null and l.item_id is not null and ({differ}))
+            rows_differing,
+        count(*) filter (where k.item_id is not null and l.item_id is not null and ({differ}))
+            evaluated_ideas_differing,
+        count(*) filter (where k.item_id is not null and l.item_id is null)
+            evaluated_ideas_not_rescored,
+        {per_col}
+    from r full join local_score l on l.snapshot_at = r.snapshot_at and l.item_id = r.item_id
+    left join c_keys k on k.snapshot_at = r.snapshot_at and k.item_id = r.item_id
+    """
+    rel = con.sql(q)
+    vals = dict(zip(rel.columns, rel.fetchone(), strict=True))
+    by_col = {c: vals.pop(c) for c in C_COLS}
+    return {
+        **vals,
+        "rows_differing_by_column": by_col,
+        "data_end": iso(end),
+        "note": "reported only, it chooses no figure; score_paper scored each hour once with "
+        "the prices it had and its run's end as the data end, the cache's data end is later",
+    }
+
+
+def check_c(con, cache, lo, hi, model, days, notes):
+    """(c) on the counted rows of the shadow days, as casual-v2.md's gate (prediction_gate.py):
+    (c)1 the day-block bootstrap's lower end of the mean daily gain above 0, (c)2 the model's
+    Brier no worse than the baseline's calibrated Brier, with the secondary measures, matched
+    first and the cross-check reported beside them."""
+    say("check (c): the gate on the shadow days")
+    logged = {
+        (h, i): (p, pb, rank, ir)
+        for h, i, p, pb, rank, ir in con.sql(
+            "select snapshot_at, item_id, p_model, p_baseline, candidate_rank, idea_rank "
+            f"from counted where snapshot_at >= {gate.ts(lo)} and snapshot_at < {gate.ts(hi)}"
+        ).fetchall()
+    }
+    if not logged:
+        raise NotJudgeable("no counted row in the shadow days")
+    c2con = c_connect(cache, lo, hi)
+    ev, info = c_pool(c2con, logged, model["baseline"]["alpha"], hi - HOUR)
+    res, keys = c_measures(ev, days)
+    plain = plain_gains(con, lo, hi)
+    if plain != res["measures"]["daily_gains"]:
+        raise Refused(
+            f"the gate's daily gains {res['measures']['daily_gains']} are not the plain SQL's "
+            f"{plain}"
+        )
+    if res["c1"]["days"] < days:
+        warn(
+            notes,
+            f"(c)1: {res['c1']['days']} of {days} shadow days have a counted hour; the bootstrap "
+            "resamples those days only",
+        )
+    try:  # optional readings: a failure here costs no figure
+        picks = sorted({k for c, b in keys.values() for k in c + b})
+        mf, n_mf = gate.matched_first(c2con, picks)
+        res["matched_first"] = {**gate.mf_gain(keys, mf), "picks_rescored": n_mf}
+    except Exception as exc:  # noqa: BLE001
+        res["matched_first"] = f"not computed: {exc!r}"
+    try:
+        res["cross_check"] = cross_check(c2con, lo, hi, ev)
+    except Exception as exc:  # noqa: BLE001
+        res["cross_check"] = f"not computed: {exc!r}"
+    c2con.close()
+    res.update(
+        {
+            "judgeable": True,
+            "hours": res["measures"]["hours"],
+            "ideas": res["measures"]["ideas"],
+            "plain_sql_daily_gains_agree": True,
+            "alpha": model["baseline"]["alpha"],
+            **info,
+        }
+    )
+    c1, c2, rp = res["c1"], res["c2"], res["reported"]
+    say(
+        f"  hours {res['hours']}, ideas {res['ideas']}, days {c1['days']}; hours with the bond in "
+        f"casual-v1's top 10: {info['hours_with_bond_in_top_10']}; maps {info['calibration_maps']}",
+        f"(c)1 mean daily gain {c1['mean_daily_gain']:,} GP, 90% interval {c1['ci90']}, share of "
+        f"resamples above 0 {c1['share_of_resamples_above_0']}: {'PASS' if c1['pass'] else 'FAIL'}",
+        f"(c)2 Brier model {c2['brier_model']} vs baseline calibrated "
+        f"{c2['brier_baseline_calibrated']} on {c2['ideas']:,} ideas: "
+        f"{'PASS' if c2['pass'] else 'FAIL'}",
+        f"  reported: {json.dumps(rp)}",
+        f"  daily gains: {res['measures']['daily_gains']} (plain SQL agrees)",
+        f"  matched first: {res['matched_first']}",
+        f"  cross-check: {res['cross_check']}",
+        f"(c): {'PASS' if res['pass'] else 'FAIL'}",
+    )
+    return res
+
+
+# --- the reports -------------------------------------------------------------------------------
+
+OUTPUTS = ("verdict.json", "verdict.md", "shadow_verdict.json")  # the last: stage 2's name
+LEANS_ON = (
+    "docs/research/probes/shadow_verdict.py",
+    "docs/research/probes/prediction_gate.py",
+    "docs/research/probes/shadow_parity.py",
+    "src/ge_intel/shadow.py",
+)
+BASE_COMMIT = "4291d03"
+CONSEQUENCE = {  # docs/registrations/casual-v2-shadow.md (d)
+    True: "pass: a later pull request may propose showing casual-v2, with a one-step rollback to "
+    "casual-v1; logging continues until that pull request is decided; nothing is shown",
+    False: "fail: the result is published on the methodology page with its figures, casual-v1 "
+    "stays and the shadow task is switched off; a later attempt needs a fix, a new registration "
+    "and new shadow days",
+}
+
+
+def git(*args):
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(REPO), *args], capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def provenance(cache, commits, model_path):
+    """The SHA-256 of every input and of the files the verdict leans on, and the probe's commit."""
+    files = {
+        name: e["sha256"]
+        for name, e in json.loads((cache / "pull.json").read_text())["tables"].items()
+    }
+    changed = git("diff", "--name-only", BASE_COMMIT, "--", *LEANS_ON)
+    return {
+        "inputs_sha256": {
+            **{f"{n.replace('/', '__')}.parquet": h for n, h in sorted(files.items())},
+            "pull.json": gate.sha256(cache / "pull.json"),
+            "main_commits": gate.sha256(Path(commits)),
+            "model": gate.sha256(Path(model_path)),
+            "registration": gate.sha256(REGISTRATION),
+        },
+        "probe": {
+            "git_commit": git("rev-parse", "HEAD"),
+            "uncommitted_changes": git("status", "--porcelain") not in ("", None),
+            f"files_changed_since_{BASE_COMMIT}": None if changed is None else changed.split(),
+            "files_sha256": {f: gate.sha256(REPO / f) for f in LEANS_ON},
+        },
+    }
+
+
+def aggregates(x):
+    """`x` without item-level data: no `worst` lists, no item_id, no item named in a text."""
+    if isinstance(x, dict):
+        return {k: aggregates(v) for k, v in x.items() if k not in ("worst", "item_id")}
+    if isinstance(x, list | tuple):
+        return [aggregates(v) for v in x]
+    if isinstance(x, str):
+        return ITEM.sub("an item", x)
+    return x
+
+
+def markdown(r):
+    c = r["c"]
+    yes = {True: "pass", False: "FAIL", None: "not judgeable"}
+    lines = [
+        "# casual-v2 shadow week: verdict",
+        "",
+        f"**Verdict:** {r['verdict']}" + ("" if r["registered_verdict"] else " (REHEARSAL)"),
+        "",
+        f"**Consequence:** {r['consequence']}",
+        "",
+        "Shadow days: " + (f"{r['shadow_days'][0][:10]} to {r['shadow_days'][-1][:10]} (UTC)"),
+        f"Counted rows: {r['counted_rows']:,}. Warnings: {len(r['warnings'])}.",
+        "",
+        "| clause | result | figures |",
+        "|---|---|---|",
+        f"| (a)1 logged share | {yes[r['clauses']['(a)1']]} | {r['a1']['logged_published_hours']}"
+        f" of {r['a1']['published_hours']} published hours = {r['a1']['share']} (needs >= 0.95) |",
+        f"| (a)2 holds | {yes[r['clauses']['(a)2']]} | {r['a2']['holds_over_4_min']} holds over "
+        f"4 min, longest {r['a2']['longest_hold_s']} s, "
+        f"{len(r['a2']['late_hours_next_to_a_hold'])} late hours next to a hold |",
+        f"| (b) parity | {yes[r['clauses']['(b)']]} | {r['b']['rows_compared']:,} of "
+        f"{r['b']['counted_rows_in_shadow_days']:,} rows compared, "
+        f"{r['b']['pairs']['logged_vs_offline']['mismatches']} over {TOL} |",
+    ]
+    if c.get("judgeable"):
+        c1, c2, rp, m = c["c1"], c["c2"], c["reported"], c["measures"]
+        lines += [
+            f"| (c)1 gain | {yes[c1['pass']]} | mean daily gain {c1['mean_daily_gain']:,} GP, "
+            f"90% interval {c1['ci90']} over {c1['days']} days |",
+            f"| (c)2 Brier | {yes[c2['pass']]} | model {c2['brier_model']} vs baseline "
+            f"calibrated {c2['brier_baseline_calibrated']} on {c2['ideas']:,} ideas |",
+            "",
+            "## Secondary measures (reported, not deciding)",
+            "",
+            f"- Brier of the logged p_baseline (the frozen map): "
+            f"{rp['brier_logged_p_baseline_not_deciding']}; uncalibrated p0: "
+            f"{rp['brier_baseline_p0']}; baseline Brier skill: {rp['baseline_brier_skill']}",
+            f"- Precision at 10: candidate {rp['precision_at_10_candidate']}, casual-v1 "
+            f"{rp['precision_at_10_casual_v1']}",
+            f"- AUC: model {rp['auc_model']}, baseline {rp['auc_baseline']}; log loss: model "
+            f"{rp['log_loss_model']}, baseline {rp['log_loss_baseline']}; base rate "
+            f"{rp['base_rate']}",
+            f"- Mean daily net GP: candidate {m['mean_daily_net_gp_candidate']:,}, casual-v1 "
+            f"{m['mean_daily_net_gp_casual_v1']:,}; picks in common {m['picks_in_common_share']}",
+            f"- Bootstrap distribution: {m['bootstrap']['distribution']}, share of resamples "
+            f"above 0 {m['bootstrap']['share_of_resamples_above_0']}",
+            f"- Hours with the bond in casual-v1's top 10 (nine picks): "
+            f"{c['hours_with_bond_in_top_10']}",
+            f"- casual-v1 filled from rank 11 (the other reading): "
+            f"{m['casual_v1_filled_from_rank_11']}",
+            f"- Matched first: {c['matched_first']}",
+            f"- Interval coverage: {m['interval_coverage']}",
+            "",
+            "Daily gains (GP):",
+            "",
+            "| day | gain |",
+            "|---|---|",
+            *[f"| {d} | {g:,} |" for d, g in m["daily_gains"].items()],
+            "",
+            "Calibration of p_model (ten bands):",
+            "",
+            "| band | n | mean p | observed |",
+            "|---|---|---|---|",
+            *[
+                f"| {b['band']} | {b['n']} | {b['mean_p']} | {b['observed']} |"
+                for b in m["calibration_model"]
+            ],
+            "",
+            "## Cross-check (reported, chooses no figure)",
+            "",
+            f"{c['cross_check']}",
+        ]
+    else:
+        lines += [f"| (c) | not judgeable | {c['reason']} |"]
+    p = r["provenance"]
+    lines += [
+        "",
+        "## Inputs and probe",
+        "",
+        "| file | SHA-256 |",
+        "|---|---|",
+        *[f"| {f} | `{h}` |" for f, h in p["inputs_sha256"].items()],
+        "",
+        f"Probe commit `{p['probe']['git_commit']}`, uncommitted changes: "
+        f"{p['probe']['uncommitted_changes']}, files changed since {BASE_COMMIT}: "
+        f"{p['probe'][f'files_changed_since_{BASE_COMMIT}']}.",
+        "",
+        "## Warnings",
+        "",
+        *[f"- {w}" for w in r["warnings"]],
+        "",
+    ]
+    return ITEM.sub("an item", "\n".join(lines))
+
+
 # --- judge -------------------------------------------------------------------------------------
 
 
 def judge(cache, commits, model_path, out_dir, days=DAYS):
     cache, out_dir = Path(cache), Path(out_dir)
-    (out_dir / "shadow_verdict.json").unlink(missing_ok=True)  # a refusal leaves no old verdict
+    for name in OUTPUTS:  # a refusal or a crash leaves no old verdict
+        (out_dir / name).unlink(missing_ok=True)
     if days < 1:
         raise Refused(f"--days {days}: needs at least one day")
     notes = []
@@ -1208,10 +1700,35 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
     a2 = check_a2(runs, hours, before)
     b = check_b(con, runs, model, lo, hi, notes)
     passed = a1["pass"] and a2["pass"]
-    failed = [k for k, ok in (("(a)", passed), ("(b)", b["pass"])) if not ok]
+    try:
+        c = check_c(con, cache, lo, hi, model, days, notes)
+    except NotJudgeable as exc:
+        if passed and b["pass"]:
+            raise Refused(f"(c) cannot be judged: {exc}") from exc
+        warn(notes, f"(c) cannot be judged ({exc}); the verdict stands on the failing (a) or (b)")
+        c = {"judgeable": False, "reason": str(exc), "pass": False}
+    clauses = {
+        "(a)1": a1["pass"],
+        "(a)2": a2["pass"],
+        "(b)": b["pass"],
+        "(c)1": c["c1"]["pass"] if c["judgeable"] else None,
+        "(c)2": c["c2"]["pass"] if c["judgeable"] else None,
+    }
+    ok = all(v is True for v in clauses.values())
+    failing = [k + ("" if v is False else " (not judgeable)") for k, v in clauses.items() if not v]
     result = {
+        "probe": "shadow_verdict",
+        "registration": "docs/registrations/casual-v2-shadow.md (check c: casual-v2.md's gate)",
         "registered_verdict": days == DAYS,
         "rehearsal": days != DAYS,
+        "verdict": "pass" if ok else f"fail on {', '.join(failing)}",
+        "consequence": CONSEQUENCE[ok],
+        "pass": ok,
+        "clauses": clauses,
+        "a_pass": passed,
+        "b_pass": b["pass"],
+        "c_pass": c["pass"],
+        "provenance": provenance(cache, commits, model_path),
         "pull": pull,
         "model": {"version": model["model_version"], "sha256": sha},
         "main_commits": shas,
@@ -1224,25 +1741,27 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
         "a1": a1,
         "a2": a2,
         "b": b,
-        "c": "not built yet",
-        "a_pass": passed,
-        "b_pass": b["pass"],
-        "verdict": (
-            f"fail on {' and '.join(failed)}; (c) is not built yet"
-            if failed
-            else "incomplete: (c) is not built yet"
-        ),
+        "c": c,
         "warnings": notes,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "shadow_verdict.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
+    text = json.dumps(aggregates(result), indent=2, default=str) + "\n"
+    (out_dir / "verdict.json").write_text(text)
+    (out_dir / "verdict.md").write_text(markdown(aggregates(result)))
     say(
-        f"(a): {'PASS' if passed else 'FAIL'}; (b): {'PASS' if b['pass'] else 'FAIL'}; "
-        f"verdict: {result['verdict']}"
-        f"{'' if days == DAYS else ' (REHEARSAL, not the registered verdict)'}; "
-        f"{len(notes)} warnings; written {out_dir / 'shadow_verdict.json'}"
+        f"(a)1 {yes(clauses['(a)1'])}, (a)2 {yes(clauses['(a)2'])}, (b) {yes(clauses['(b)'])}, "
+        f"(c)1 {yes(clauses['(c)1'])}, (c)2 {yes(clauses['(c)2'])}",
+        f"VERDICT: {result['verdict']}"
+        f"{'' if days == DAYS else ' (REHEARSAL, not the registered verdict)'}",
+        f"  {result['consequence']}",
+        f"  {len(notes)} warnings; written {out_dir / 'verdict.json'} and {out_dir / 'verdict.md'}",
+        f"  probe commit {result['provenance']['probe']['git_commit']}",
     )
     return result
+
+
+def yes(v):
+    return {True: "PASS", False: "FAIL", None: "NOT JUDGEABLE"}[v]
 
 
 # --- selftest: synthetic fixtures through the code's own writers -------------------------------
@@ -1250,7 +1769,8 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
 ST_SHA = "49a4590e388b1892da0b2ee061fe18ec5d141fa168373350c291101da1a95ca4"
 MAIN = ["a" * 40, "b" * 40]
 BRANCH = "c" * 40
-PRE = datetime(2026, 12, 19, tzinfo=UTC)  # the first idea hour, scored by one backfill run
+PRE = datetime(2026, 12, 11, tzinfo=UTC)  # the first idea hour, scored by one backfill run
+# (from 11 December: the baseline's map for the week of 21 December needs 7 days of record)
 T0 = datetime(2026, 12, 20, 18, tzinfo=UTC)  # first hourly run; the first shadow day is 21 December
 LAST = datetime(2026, 12, 24, 0, tzinfo=UTC)  # covers the record of 22 December's hours
 D1 = datetime(2026, 12, 21, tzinfo=UTC)
@@ -1282,6 +1802,8 @@ def st_idea(h, n, item):
         "sell_price": sell,
         "feasible_quantity": qty,
         "net_gp": (sell - buy) * qty // 2,
+        "tax_exempt": item == 3,
+        "name": f"Item {item}",
     }
 
 
@@ -1514,7 +2036,9 @@ def st_write(w, root):
     key = [("snapshot_at", ARROW_TS), ("snapshot_date", day), ("item_id", pa.int32())]
     key += [("policy_id", s), ("idea_rank", i64), ("members", pa.bool_()), ("data_grade", s)]
     key += [("buy_price", i64), ("sell_price", i64), ("feasible_quantity", i64)]
-    ideas = pa.schema([*key, ("is_idea", pa.bool_()), ("net_gp", i64)])
+    ideas = pa.schema(
+        [*key, ("is_idea", pa.bool_()), ("net_gp", i64), ("tax_exempt", pa.bool_()), ("name", s)]
+    )
     record = pa.schema(
         [
             *key,
@@ -1562,10 +2086,136 @@ def st_write(w, root):
 
 
 def st_judge(w, days=2):
+    """judge on the world, with the two reports it wrote kept as `_json` and `_md`."""
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         cache = st_write(w, root)
-        return judge(cache, root / "main.txt", shadow.MODEL, root / "out", days=days)
+        res = judge(cache, root / "main.txt", shadow.MODEL, root / "out", days=days)
+        res["_json"] = (root / "out" / "verdict.json").read_text()
+        res["_md"] = (root / "out" / "verdict.md").read_text()
+        return res
+
+
+def keys_in(x):
+    if isinstance(x, dict):
+        return set(x) | {k for v in x.values() for k in keys_in(v)}
+    if isinstance(x, list):
+        return {k for v in x for k in keys_in(v)}
+    return set()
+
+
+BOND = 13190
+C_DAY = datetime(2026, 12, 22, tzinfo=UTC)  # a Tuesday: the week of 21 December
+
+
+def st_c_scored(hours_from):
+    """A paper record in prediction_gate's shape: 12 flippable items an hour and the bond at
+    idea_rank 1 (not flippable), from `hours_from` to C_DAY + 2 h. Item i has idea_rank i + 1;
+    from C_DAY on the high items win big and the low ones lose."""
+    rows, h, n = [], hours_from, 0
+    while h <= C_DAY + 2 * HOUR:
+        for item in [BOND, *range(1, 13)]:
+            if h >= C_DAY:
+                gp = 1000 * item - 6000
+            else:
+                gp = ((n + 3 * item) % 5 - 2) * 100
+            rows.append(
+                {
+                    "snapshot_at": h,
+                    "item_id": item,
+                    "idea_rank": 1 if item == BOND else item + 1,
+                    "members": item % 2 == 0,
+                    "data_grade": "B",
+                    "buy_price": 100,
+                    "sell_price": 120,
+                    "feasible_quantity": 50,
+                    "promised_gp": 500,
+                    "realised_gp": gp,
+                    "bought_qty": 50,
+                    "outcome": "loss" if gp < 0 else ("win" if gp > 0 else "flat"),
+                    "horizon": h + timedelta(hours=24, minutes=15),
+                    "published": True,
+                    "not_flippable": item == BOND,
+                }
+            )
+        h, n = h + HOUR, n + 1
+    return rows
+
+
+def st_c_pool(rows, logged, perfect=True):
+    """c_pool on `rows`, an empty price table and `logged`, then c_measures over one day."""
+    con = duckdb.connect()
+    con.sql("set TimeZone = 'UTC'")
+    con.register("scored_rows", pa.Table.from_pylist(rows))
+    con.sql("create table scored as select * from scored_rows")
+    con.sql(
+        "create table prices (bucket_start timestamptz, item_id integer, avg_high_price bigint, "
+        "high_volume bigint, avg_low_price bigint, low_volume bigint)"
+    )
+    y = {(r["snapshot_at"], r["item_id"]): r["realised_gp"] > 0 for r in st_c_scored(C_DAY)}
+    full = {k: ((y[k] if perfect else 1 - y[k]) * 0.98 + 0.01, 0.5, *v) for k, v in logged.items()}
+    ev, info = c_pool(con, full, 10, C_DAY + 2 * HOUR)
+    return (ev, info, *c_measures(ev, 1))
+
+
+def st_c_unit(check):
+    """(c)'s rules on a small record: the bond rule, logged hours only on both sides, the
+    candidate from candidate_rank, the bootstrap through prediction_gate.boot and the Brier
+    clause both ways, and the refusals."""
+    rows = st_c_scored(C_DAY - 10 * DAY)
+    logged = {}  # hours C_DAY and C_DAY + 1 h are logged; C_DAY + 2 h is not
+    for h in (C_DAY, C_DAY + HOUR):
+        for item in range(1, 13):  # candidate_rank: items 12 down to 3, items 2 and 1 unranked
+            rank = 13 - item if item >= 3 else None
+            logged[(h, item)] = (rank, item + 1)
+    ev, info, res, keys = st_c_pool(rows, logged)
+    cand = sum(1000 * i - 6000 for i in range(3, 13))
+    base = sum(1000 * i - 6000 for i in range(1, 10))  # nine: the bond held rank 1
+    check(
+        "(c): the bond at rank 1 leaves casual-v1 nine picks; the candidate has its ten",
+        all(len(b) == 9 and len(c) == 10 for c, b in keys.values())
+        and info["hours_with_bond_in_top_10"] == 2,
+    )
+    check(
+        "(c): only the two logged hours count, on both sides",
+        res["measures"]["hours"] == 2
+        and res["measures"]["ideas"] == 24
+        and res["measures"]["daily_gains"] == {str(C_DAY.date()): 2 * (cand - base)},
+    )
+    check(
+        "(c)1: the interval is prediction_gate.boot's over the daily gains, and passes above 0",
+        res["c1"]["ci90"] == gate.boot({C_DAY.date(): 2 * (cand - base)})["ci90"]
+        and res["c1"]["lower_end"] > 0
+        and res["c1"]["pass"],
+    )
+    check(
+        "(c)2: a p_model at y passes, the baseline calibrated by a map of 7 days",
+        res["c2"]["pass"]
+        and res["c2"]["ideas"] == 24
+        and info["calibration_maps"][str(gate.monday(C_DAY).date())]["days"] == 7,
+    )
+    _, _, res, _ = st_c_pool(rows, logged, perfect=False)
+    check("(c)2: a p_model at 1 - y fails", not res["c2"]["pass"] and res["c1"]["pass"])
+    lost = [r for r in rows if not (r["snapshot_at"] == C_DAY and r["item_id"] == 5)]
+    check(
+        "(c): a counted row with no record row cannot be judged",
+        refuses(lambda: st_c_pool(lost, logged), "1 counted rows have no such record row"),
+    )
+    wrong = {**logged, (C_DAY, 5): (8, 7)}
+    check(
+        "(c): a counted row whose idea_rank is not the record's cannot be judged",
+        refuses(lambda: st_c_pool(rows, wrong), "idea_rank is not the record's"),
+    )
+    gap = {**logged, (C_DAY, 3): (None, 4)}
+    check(
+        "(c): an hour whose candidate_rank is not 1 to 10 once each cannot be judged",
+        refuses(lambda: st_c_pool(rows, gap), "candidate_rank is not 1 to 10"),
+    )
+    short = st_c_scored(C_DAY - 5 * DAY)
+    check(
+        "(c)2: no baseline map (5 days of record) cannot be judged",
+        refuses(lambda: st_c_pool(short, logged), "no calibrated baseline"),
+    )
 
 
 def st_runs_of(w, h, task):
@@ -1707,6 +2357,41 @@ def selftest():
         and lo["max_abs_diff"] <= TOL
         and b["rows_compared"] == b["counted_rows_in_shadow_days"] == 144,
     )
+    c = res["c"]
+    check(
+        "(c): the unmodified world is judged on its 48 counted hours and 144 ideas",
+        c["judgeable"]
+        and c["hours"] == 48
+        and c["ideas"] == 144
+        and c["c2"]["ideas"] == 144
+        and c["plain_sql_daily_gains_agree"],
+    )
+    check(
+        "(c)1: three ideas an hour make the two top 10s one, so the gain is 0 and fails",
+        c["c1"]["mean_daily_gain"] == 0 and c["c1"]["ci90"] == [0, 0] and not c["c1"]["pass"],
+    )
+    check(
+        "the verdict fails on (c)1 alone and exits 1",
+        res["verdict"].startswith("fail on (c)1")
+        and "(a)" not in res["verdict"]
+        and "(b)" not in res["verdict"]
+        and not res["pass"],
+    )
+    check(
+        "matched first and the cross-check are reported, and decide nothing",
+        "matched_first" in c and isinstance(c["cross_check"], dict),
+    )
+    written = json.loads(res["_json"])
+    check(
+        "verdict.json and verdict.md hold aggregates only, with the inputs' SHA-256 and commit",
+        not keys_in(written) & {"item_id", "worst"}
+        and not ITEM.search(res["_json"] + res["_md"])
+        and written["verdict"] == res["verdict"]
+        and len(written["provenance"]["inputs_sha256"]) == len(TABLES) + 4
+        and "(c)1" in res["_md"]
+        and "\u2013" not in res["_md"]
+        and "\u2014" not in res["_md"],
+    )
     check(
         "(b): the online diagnostic agrees with both",
         all(b["pairs"][k]["mismatches"] == 0 for k in ("online_vs_logged", "online_vs_offline")),
@@ -1748,6 +2433,7 @@ def selftest():
             res["a1"]["logged_published_hours"] == 48 - dropped and res["a1"]["pass"] is passes,
         )
         if passes:
+            check("(c) counts the 46 logged hours only", res["c"]["hours"] == 46)
             check(
                 "a local shadow row with no hourly row is reported, not refused",
                 res["a2"]["other_orchestrator_shadow_rows_without_one_hourly_row"]
@@ -1762,12 +2448,22 @@ def selftest():
         "a GHA shadow row with no hourly row refuses",
         refuses(lambda: st_judge(g), "no single hourly row"),
     )
+    # (c) cannot be judged when a counted row has no record row, so the verdict refuses.
+    r = copy.deepcopy(st_world())
+    gone = (d1 + 47 * HOUR, 2)
+    r["record"] = [x for x in r["record"] if (x["snapshot_at"], x["item_id"]) != gone]
+    check(
+        "a counted row with no record row refuses: (c) cannot be judged",
+        refuses(lambda: st_judge(r), "(c) cannot be judged"),
+    )
+    st_c_unit(check)
     # --days 0 refuses; a crash exits 2 and leaves no old verdict behind.
     check("--days 0 refuses", refuses(lambda: st_judge(st_world(), days=0), "at least one day"))
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "out"
         out.mkdir()
-        (out / "shadow_verdict.json").write_text("{}")
+        for name in OUTPUTS:
+            (out / name).write_text("{}")
         argv = sys.argv
         sys.argv = [argv[0], "judge", "--cache", d, "--main-commits", d, "--model"]
         sys.argv += [str(shadow.MODEL), "--out", str(out)]
@@ -1777,7 +2473,7 @@ def selftest():
             sys.argv = argv
         check(
             "a crash exits 2 and leaves no old verdict",
-            rc == 2 and not (out / "shadow_verdict.json").exists(),
+            rc == 2 and not any((out / name).exists() for name in OUTPUTS),
         )
     # A zero count refuses.
     z = copy.deepcopy(st_world())
@@ -1927,7 +2623,7 @@ def main():
         traceback.print_exc()
         say("CRASHED: no verdict (exit 2, not a failed check).")
         return 2
-    return 0 if result["a_pass"] and result["b_pass"] else 1
+    return 0 if result["pass"] else 1
 
 
 if __name__ == "__main__":
