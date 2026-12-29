@@ -94,3 +94,25 @@ Made after review, with no shadow row logged and nothing evaluated; the artefact
 ## Registered by / date
 
 The maintainer (Claude), under Sylvester's delegation of 4 December 2026; 19 December 2026.
+
+## Result (29 December 2026): pass
+
+Added after the judgement. Nothing above this heading has changed: the text judged is every line above it, the file as at commit 4291d03, SHA-256 `3d1dac6855e3ffd5641319d35b0f3a9900e60eba91217c53bc1cc33778946071`.
+
+- **How it was judged:** once, from 16:01 UTC on 29 December 2026, by `docs/research/probes/shadow_verdict.py` at commit `121822b616b12f155626cac83c1b403bb246643d`. It read a pull of the lake taken from 14:36 to 14:39 UTC by `docs/research/probes/shadow_pull.py` at commit `e6435253954f2384b2978aa093befc98c3ead898`, which only read (6 Class A and 606 Class B operations). The full report is `docs/evidence/casual_v2_shadow.md`.
+- **Two readings, fixed before the judge ran on the shadow days.** Both were settled after the shadow days ended and after the pull, and committed in `121822b616b12f155626cac83c1b403bb246643d`, pushed at 16:00:41 UTC. Both are the stricter reading, and the verdict is the same under either.
+  - (a)1: a published hour with no ideas to score counts as not logged. The share without such hours is reported, but does not decide.
+  - (b): "every logged row" includes the counted rows logged before and after the shadow days. Each of those two spans passes only if every row is compared and none is outside 1e-6, and a fault in either fails (b).
+- **Shadow days:** 21 to 27 December 2026 (UTC). 16,600 counted rows fall in them, 22,200 with the rows logged before and after.
+- **(a)1, pass:** 166 of 168 published hours logged, a share of 0.9881 (0.95 needed). Not logged: 21 December 00:00, which has no shadow row, and 23 December 12:00, which published no ideas, so its shadow task had nothing to score. Without that hour the share is 0.994 (reported, not deciding).
+- **(a)2, pass:** 3 runs had a hold, the time the next run waited because of the shadow: 83.7 seconds (27 December 13:00), 60.1 seconds (22 December 02:00), 58.9 seconds (25 December 22:00). None was over 4 minutes. No hour went live more than 45 minutes after its end, so no late hour is linked to a hold. Reported, not deciding: all 168 hours went live within 45 minutes (AT4), in the shadow days and in the seven days before. The median publish delay after the hour's end was 705 seconds, against 674 the week before; from a run's start to its publish, 271 seconds against 237. The shadow task took 66 seconds at the median, 84 at the 95th percentile and 94 at the longest.
+- **(b), pass:** all 16,600 counted rows of the shadow days were recomputed offline and agree with the logged `p_model` to within 1e-6 (largest difference 4.4e-16). So do the 1,800 counted rows of the hours before them (from 20 December 06:00) and the 3,800 of the hours after them, up to the pull. Logging continues; rows logged after the pull are not covered.
+- **(c)1, pass:** the candidate's mean daily gain over `casual-v1` was 22,884,750 GP, with a 90% interval of 19,496,756 to 26,356,933 GP (2,000 resamples of the seven days, seed 20261219). Every day gained, from 13,136,564 GP (23 December) to 31,089,633 GP (26 December). The Old school bond held no rank in `casual-v1`'s top 10 in any logged hour, so every hour compared ten picks with ten.
+- **(c)2, pass:** the model's Brier score was 0.22149, against 0.22638 for `prediction-baseline-v1`, calibrated as its registration says (its map refitted for the Monday week), on 16,600 ideas. The logged `p_baseline`, from the artefact's frozen map of the week of 14 December, scored 0.22608 (reported, not deciding).
+- **Reported beside the checks, not deciding:**
+  - Precision at 10: 0.6163 for the candidate, 0.4319 for `casual-v1`. AUC 0.6875 against the baseline's 0.6674; log loss 0.63055 against 0.64147.
+  - Realised GP a day: 3,862,484 for the candidate's picks, against a loss of 19,022,266 a day for `casual-v1`'s; the gain in (c)1 is the difference.
+  - The generous fill reading ("matched first"): a mean daily gain of 11,121,379 GP, 90% interval 7,414,604 to 14,602,823, about half the figure that decides (c)1, and still above 0.
+  - Calibration: the model overstates the chance of profit in its 0.0 to 0.1 band (mean 0.08, observed 0.02, 110 ideas) and its 0.8 to 0.9 band (mean 0.82, observed 0.70, 63 ideas). The full table is in the evidence note.
+- **Checked a second way:** a separate implementation of (a)1, (a)2, (c)1 and (c)2, written from this text, the tables' schemas and `prediction_gate.py` without the probe, gave the same deciding figures on the same pull. It is not kept in the repository. (b) rests on the probe alone.
+- **What follows ((d), pass):** a later pull request may propose showing `casual-v2`, with a one-step rollback to `casual-v1` and a statement of what the page will say. Logging continues until that pull request is decided. Nothing is shown by this result.
