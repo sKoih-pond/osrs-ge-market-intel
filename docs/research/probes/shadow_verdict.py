@@ -1661,6 +1661,7 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
     for s in shas:
         say(f"  {s}")
     con, pull = load(cache)
+    prov = provenance(cache, commits, model_path)  # read before judging: the commit run
     con.sql("create table main_commits (sha varchar)")
     con.executemany("insert into main_commits values (?)", [(s,) for s in shas])
     runs = runs_of(con)
@@ -1728,7 +1729,7 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
         "a_pass": passed,
         "b_pass": b["pass"],
         "c_pass": c["pass"],
-        "provenance": provenance(cache, commits, model_path),
+        "provenance": prov,
         "pull": pull,
         "model": {"version": model["model_version"], "sha256": sha},
         "main_commits": shas,
