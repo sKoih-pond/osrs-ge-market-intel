@@ -467,12 +467,13 @@ def traps(con, runs, shas, notes):
     return out
 
 
-def link_counted(con, runs, shas, notes):
+def link_counted(con, runs, shas, notes, hi):
     """Each counted hour against the run that logged it: one qualifying run row, one logged_at
     inside that row's start and end, and as many rows as its `logged`. A logged_at inside no
     qualifying run row's start and end, or a row count that is not the qualifying rows' `logged`,
-    means the counted rows are not the rows a run logged: the probe refuses. More than one
-    qualifying row or logged_at is warned about."""
+    means the counted rows are not the rows a run logged: the probe refuses, for an hour before
+    the end of the shadow days (later hours decide nothing, so they are warned about). More than
+    one qualifying row or logged_at is warned about."""
     main = set(shas)
     qualifying = {}
     for r in runs:
@@ -493,7 +494,7 @@ def link_counted(con, runs, shas, notes):
         rs = qualifying.get(h, [])
         r = rs[0] if len(rs) == 1 else None
         inside = all(any(q["started_at"] <= t <= q["finished_at"] for q in rs) for t in ts)
-        if not inside or sum(logged_value(q["d"]) for q in rs) != n:
+        if h < hi and (not inside or sum(logged_value(q["d"]) for q in rs) != n):
             fatal.append(iso(h))
         ok = (
             r is not None
@@ -1236,10 +1237,10 @@ def check_b(con, runs, model, lo, hi, notes):
     return out
 
 
-def b_outside(con, runs, model, lo, hi):
+def b_outside(con, runs, model, lo, hi, notes):
     """Not deciding: (b)'s comparison of the counted rows before and after the shadow days (the
     registration's "every logged row"; the verdict judges the shadow days). Nothing here can
-    raise or change (b)."""
+    raise or change (b); a mismatch, or a span that cannot be compared, is warned about."""
     first, last = con.sql("select min(snapshot_at), max(snapshot_at) from counted").fetchone()
     spans = {"before": (first, lo), "after": (hi, last + HOUR)}
     out = {}
@@ -1260,8 +1261,15 @@ def b_outside(con, runs, model, lo, hi):
                 "missing": lv["missing"],
                 "max_abs_diff": lv["max_abs_diff"],
             }
+            if lv["mismatches"] or r["rows_compared"] != r["counted_rows_in_shadow_days"]:
+                warn(
+                    notes,
+                    f"(b), not deciding: {lv['mismatches']} mismatches, {r['rows_compared']} of "
+                    f"{r['counted_rows_in_shadow_days']} rows compared, {name} the shadow days",
+                )
         except Exception as exc:  # noqa: BLE001
             out[name] = f"not computed: {exc!r}"
+            warn(notes, f"(b), not deciding, {name} the shadow days: {out[name]}")
     return out
 
 
@@ -1827,7 +1835,7 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
             f"{dup[0]} shadow-day (snapshot_at, item_id) keys are counted more than once (first "
             f"{iso(dup[1])}): an hour logged twice cannot be judged"
         )
-    link = link_counted(con, runs, shas, notes)
+    link = link_counted(con, runs, shas, notes, hi)
     excl = exclusion(con, view, sha, lo, hi)
     cover = coverage(con, runs, hours, notes)
     a1 = check_a1(con, runs, hours, cover["no_ideas"], notes)
@@ -1847,7 +1855,7 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
             raise Refused(f"(c) cannot be judged: {exc}") from exc
         warn(notes, f"(c) cannot be judged ({exc}); the verdict stands on the failing (a) or (b)")
         c = {"judgeable": False, "reason": str(exc), "pass": False}
-    b_out = b_outside(con, runs, model, lo, hi)
+    b_out = b_outside(con, runs, model, lo, hi, notes)
     clauses = {
         "(a)1": a1["pass"],
         "(a)2": a2["pass"],
@@ -2635,6 +2643,38 @@ def selftest():
     check(
         "an hour logged twice, with two logged_at, refuses",
         refuses(lambda: st_judge(t), "counted more than once"),
+    )
+    # A rerun of a logged hour ("already logged", logged 0) is no qualifying row: it judges.
+    t = copy.deepcopy(st_world())
+    later = timedelta(minutes=20)
+    for task in ("hourly", "shadow_casual_v2"):
+        run = st_runs_of(t, d1 + 6 * HOUR, task)[0]
+        t["runs"].append(
+            {
+                **run,
+                "run_id": run["run_id"] + "-rerun",
+                "started_at": run["started_at"] + later,
+                "finished_at": run["finished_at"] + later,
+            }
+        )
+    t["runs"][-1]["detail"] = {"hour": iso(d1 + 6 * HOUR), "logged": 0, "reason": "already logged"}
+    res = st_judge(t)
+    check(
+        "a rerun of a logged hour (already logged) judges as before",
+        res["a1"]["share"] == 1.0 and res["b_pass"] and res["verdict"].startswith("fail on (c)1"),
+    )
+    # A counted hour after the shadow days that is not its run's batch is warned about only.
+    t = copy.deepcopy(st_world())
+    after = d1 + 2 * DAY + 3 * HOUR
+    st_runs_of(t, after, "shadow_casual_v2")[0]["detail"] = {
+        "hour": iso(after),
+        "logged": 5,
+        "model_version": REGISTERED_VERSION,
+    }
+    res = st_judge(t)
+    check(
+        "a link fault after the shadow days is warned about, not refused",
+        iso(after) in res["traps"]["link_faults"] and res["verdict"].startswith("fail on (c)1"),
     )
     # A NaN logged p_model is a mismatch, not an agreement.
     t = copy.deepcopy(st_world())
