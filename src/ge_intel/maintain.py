@@ -250,7 +250,7 @@ def rewrite_closed_month(ctx: Context, start: datetime, end: datetime, *, dry_ru
 
 def apply_retention(ctx: Context, policy: Retention, start: datetime, end: datetime) -> dict:
     """Run each rule the policy turns on; dry-run each rule it leaves off at `PROPOSED`'s
-    setting, so the weekly log shows what accepting ADR-0019 would remove."""
+    setting, so the weekly log shows what that rule would remove if it were on."""
     full, latest = policy.snapshot_full_days, policy.latest_days
     return {
         SNAPSHOT: {

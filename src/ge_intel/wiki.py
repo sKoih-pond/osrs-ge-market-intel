@@ -217,9 +217,6 @@ def parse_latest(payload: dict) -> list[dict]:
     return rows
 
 
-MAPPING_FIELDS = ("name", "examine", "members", "lowalch", "highalch", "value", "limit", "icon")
-
-
 def parse_mapping(payload: list) -> list[dict]:
     if not isinstance(payload, list) or not payload:
         raise ContractError("mapping payload must be a non-empty list")

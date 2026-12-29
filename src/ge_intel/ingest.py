@@ -2,7 +2,9 @@
 
 Each task takes a half-open UTC interval and is safe to re-run (ADR-0004):
 - `ingest_5m` fetches only the closed buckets in the interval that the bucket manifest does
-  not yet hold, newest first, up to a per-run cap; every gap is filled by this or a later run.
+  not yet hold, newest first, up to a per-run cap. A later run fills what is left while the gap
+  is inside the scheduler's interval (`tasks.LIVE_GAP_WINDOW`, ADR-0018); an older gap waits
+  for a backfill that a person starts.
 - `/latest` and `/mapping` have no timestamp parameter, so they can only be snapshotted
   close to the interval they describe; asked about an older interval, the task records a skip
   instead of storing today's state under yesterday's date.

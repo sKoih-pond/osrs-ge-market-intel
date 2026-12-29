@@ -2,7 +2,9 @@
 
 Completion lives in storage, never only in the orchestrator (ADR-0004). Each process writes
 its task rows in one commit when it exits, so a run costs one ops commit however many tasks
-it ran, and nothing at all when every task was already complete.
+it ran, and nothing only when every task skips as complete. `ingest_5m` never does (its
+completeness comes from the bucket manifest, ADR-0016), so a second hourly run for the same
+hour still makes that commit.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ RUNS_SCHEMA = pa.schema(
         ("interval_end", TS),
         ("started_at", TS),
         ("finished_at", TS),
-        ("status", pa.string()),  # success | partial | skipped | failed | blocked
+        ("status", pa.string()),  # success | partial | skipped | failed | built | waiting
         ("detail", pa.string()),  # JSON
         ("code_version", pa.string()),
         ("orchestrator", pa.string()),
