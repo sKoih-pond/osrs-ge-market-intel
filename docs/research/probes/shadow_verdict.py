@@ -1236,6 +1236,35 @@ def check_b(con, runs, model, lo, hi, notes):
     return out
 
 
+def b_outside(con, runs, model, lo, hi):
+    """Not deciding: (b)'s comparison of the counted rows before and after the shadow days (the
+    registration's "every logged row"; the verdict judges the shadow days). Nothing here can
+    raise or change (b)."""
+    first, last = con.sql("select min(snapshot_at), max(snapshot_at) from counted").fetchone()
+    spans = {"before": (first, lo), "after": (hi, last + HOUR)}
+    out = {}
+    for name, (a, z) in spans.items():
+        if a >= z:
+            out[name] = {"counted_rows": 0}
+            continue
+        say(f"reported, not deciding: (b) on the counted rows {name} the shadow days")
+        try:
+            r = check_b(con, runs, model, a, z, [])
+            lv = r["pairs"]["logged_vs_offline"]
+            out[name] = {
+                "from": iso(a),
+                "to": iso(z),
+                "counted_rows": r["counted_rows_in_shadow_days"],
+                "rows_compared": r["rows_compared"],
+                "mismatches": lv["mismatches"],
+                "missing": lv["missing"],
+                "max_abs_diff": lv["max_abs_diff"],
+            }
+        except Exception as exc:  # noqa: BLE001
+            out[name] = f"not computed: {exc!r}"
+    return out
+
+
 # --- check (c) ---------------------------------------------------------------------------------
 
 C_COLS = ("bought_qty", "realised_gp", "outcome", "horizon")  # the cross-check's columns
@@ -1619,6 +1648,17 @@ def aggregates(x):
     return x
 
 
+def outside(o):
+    """b_outside's result in a line."""
+    return "; ".join(
+        f"{k} {v}"
+        if isinstance(v, str)
+        else f"{k} {v.get('rows_compared', 0):,} of {v['counted_rows']:,} compared, "
+        f"{v.get('mismatches', 0)} over {TOL}"
+        for k, v in o.items()
+    )
+
+
 def markdown(r):
     c = r["c"]
     yes = {True: "pass", False: "FAIL", None: "not judgeable"}
@@ -1647,7 +1687,8 @@ def markdown(r):
         lines += [
             f"| (b) parity | {yes[r['clauses']['(b)']]} | {r['b']['rows_compared']:,} of "
             f"{r['b']['counted_rows_in_shadow_days']:,} rows compared, "
-            f"{r['b']['pairs']['logged_vs_offline']['mismatches']} over {TOL} |",
+            f"{r['b']['pairs']['logged_vs_offline']['mismatches']} over {TOL}; outside the "
+            f"shadow days, not deciding: {outside(r['b_outside_shadow_days_not_deciding'])} |",
         ]
     else:
         lines += [f"| (b) | not judgeable | {r['b']['reason']} |"]
@@ -1806,6 +1847,7 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
             raise Refused(f"(c) cannot be judged: {exc}") from exc
         warn(notes, f"(c) cannot be judged ({exc}); the verdict stands on the failing (a) or (b)")
         c = {"judgeable": False, "reason": str(exc), "pass": False}
+    b_out = b_outside(con, runs, model, lo, hi)
     clauses = {
         "(a)1": a1["pass"],
         "(a)2": a2["pass"],
@@ -1839,6 +1881,7 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
         "a1": a1,
         "a2": a2,
         "b": b,
+        "b_outside_shadow_days_not_deciding": b_out,
         "c": c,
         "warnings": notes,
     }
@@ -2471,6 +2514,16 @@ def selftest():
         and lo["mismatches"] == 0
         and lo["max_abs_diff"] <= TOL
         and b["rows_compared"] == b["counted_rows_in_shadow_days"] == 144,
+    )
+    out = res["b_outside_shadow_days_not_deciding"]
+    check(
+        "(b), not deciding: the counted rows outside the shadow days are compared, and match",
+        sum(v["counted_rows"] for v in out.values()) > 0
+        and all(
+            v["rows_compared"] == v["counted_rows"] and v["mismatches"] == 0
+            for v in out.values()
+            if v["counted_rows"]
+        ),
     )
     c = res["c"]
     check(
