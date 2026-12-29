@@ -15,6 +15,10 @@ function utc(iso, withDate = true) {
   return `${d.toLocaleString("en-AU", opts)} UTC`;
 }
 
+function utcDate(iso) {
+  return new Date(iso).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+}
+
 function ago(minutes) {
   if (minutes < 90) return `${Math.round(minutes)} minutes`;
   const hours = minutes / 60;
@@ -29,6 +33,10 @@ function el(tag, attrs = {}, ...children) {
   }
   for (const c of children) node.append(c);
   return node;
+}
+
+function plural(count, word) {
+  return `${gp.format(count)} ${word}${count === 1 ? "" : "s"}`;
 }
 
 async function load(name) {
@@ -79,7 +87,7 @@ function fact(dl, term, value, defId) {
 function execution(idea, meta) {
   if (!meta) return null; // a snapshot from before contract 1.1.0
   const link = (text, label, cls) =>
-    el("a", { href: "#def-execution_grade", class: `badge exec ${cls}`, "aria-label": label }, text);
+    el("a", { href: "#def-execution_grade", class: `badge ${cls}`, "aria-label": label }, text);
   if (!meta.available) {
     return el("p", { class: "grade" }, link("Execution ?", "Execution grade unavailable", "grade-none"), " Unavailable this hour.");
   }
@@ -89,10 +97,9 @@ function execution(idea, meta) {
       ` No scored ideas for this item in the ${meta.window_days} days to ${utc(meta.graded_at)}.`);
   }
   const g = idea.execution_grade;
-  const n = (count, word) => `${gp.format(count)} ${word}${count === 1 ? "" : "s"}`;
   const kept = rec.share_kept_percent === null ? "nothing was promised" : `${rec.share_kept_percent}% of the promised net GP kept`;
   const record =
-    `${n(rec.ideas_scored, "idea")} scored in the ${meta.window_days} days to ${utc(meta.graded_at)}: ` +
+    `${plural(rec.ideas_scored, "idea")} scored in the ${meta.window_days} days to ${utc(meta.graded_at)}: ` +
     `${gp.format(rec.ideas_filled)} bought something, ${gp.format(rec.wins)} won, ${gp.format(rec.losses)} lost; ${kept}.`;
   if (!g) {
     return el("p", { class: "grade" }, link("Execution –", "Execution grade: not rated yet", "grade-none"),
@@ -121,7 +128,7 @@ function chance(idea, meta) {
   else if (!c || !c.available) p.append(" not enough history yet.");
   else {
     const [lo, hi] = c.band.split("-").map(Number);
-    const to = new Date(meta.fitted_through).toLocaleDateString("en-AU", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+    const to = utcDate(meta.fitted_through);
     p.append(" ", el("strong", { text: whole(c.p_profit) }),
       `. Of ${gp.format(c.band_n)} published ideas it put at ${whole(lo)} to ${whole(hi)} in the ${meta.calibration_days} days to ${to}, ` +
       `${whole(c.band_hit_rate)} made money; ${tenth(c.band_p10_kept)}.`);
@@ -199,8 +206,9 @@ async function statusPage() {
     fact(last, "Newest data", utc(status.data_as_of));
     const f = status.freshness_30d;
     const k = status.completeness_30d;
+    const o = status.objective; // required in the status contract: the label follows the published objective
     const totals = document.getElementById("totals");
-    fact(totals, "Hours published within 45 minutes", `${share(f.share_on_time)} (${gp.format(f.hours_on_time)} of ${gp.format(f.hours_expected)} hours; target 95%)`);
+    fact(totals, `Hours published within ${o.on_time_minutes} minutes`, `${share(f.share_on_time)} (${gp.format(f.hours_on_time)} of ${gp.format(f.hours_expected)} hours; target ${whole(o.on_time_share_target)})`);
     fact(totals, "Buckets recorded", `${share(k.share_present)} (${gp.format(k.buckets_present)} of ${gp.format(k.buckets_expected)})`);
     fact(totals, "Outage buckets", gp.format(k.outage_buckets));
     const body = document.querySelector("#days tbody");
@@ -222,19 +230,12 @@ async function statusPage() {
 }
 
 // AT7: the paper record, from paper.json and one file per day (docs/methodology/paper_record.md).
-function kept(x) {
-  return x === null ? "nothing promised" : `${x}%`;
-}
-
-function weekOf(iso) {
-  return utc(iso).replace(/, 00:00 UTC$/, "");
-}
-
-// The accuracy figures (contract 1.1.0, `accuracy-v1`): one row for all weeks, then each week.
+// A percent field of the record, to one decimal place as paper.json rounds it, or the given words when null.
 function pct(x, none) {
   return x === null ? none : `${x.toFixed(1)}%`;
 }
 
+// The accuracy figures (contract 1.1.0, `accuracy-v1`): one row for all weeks, then each week.
 // Plain text, not amount(): each cell stays on one line and the table scrolls inside its region.
 function accuracyRow(label, a) {
   const cells = [
@@ -306,20 +307,20 @@ async function methodologyPage() {
       t.median_filled_gp === null ? "none bought" : amount(t.median_filled_gp, " GP"), "f-realised");
     fact(totals, "Realised in all", amount(t.realised_gp, " GP"), "f-realised");
     fact(totals, "Promised in all", amount(t.promised_gp, " GP"), "f-promised");
-    fact(totals, "Share of the promise kept", kept(t.share_kept_percent), "f-kept");
+    fact(totals, "Share of the promise kept", pct(t.share_kept_percent, "nothing promised"), "f-kept");
     document.querySelector("#weeks tbody").replaceChildren(
       ...record.weeks.slice().reverse().map((w) =>
         el(
           "tr",
           {},
-          el("th", { scope: "row", text: weekOf(w.week_start) }),
+          el("th", { scope: "row", text: utcDate(w.week_start) }),
           el("td", {}, amount(w.ideas)),
           el("td", {}, amount(w.filled)),
           el("td", {}, amount(w.wins)),
           el("td", {}, amount(w.losses)),
           el("td", {}, amount(w.realised_gp, " GP")),
           el("td", {}, amount(w.promised_gp, " GP")),
-          el("td", { text: kept(w.share_kept_percent) }),
+          el("td", { text: pct(w.share_kept_percent, "nothing promised") }),
         ),
       ),
     );
@@ -327,7 +328,7 @@ async function methodologyPage() {
     if (acc) {
       document.querySelector("#accuracy tbody").replaceChildren(
         accuracyRow("All weeks", acc.overall),
-        ...acc.weeks.slice().reverse().map((w) => accuracyRow(weekOf(w.week_start), w)),
+        ...acc.weeks.slice().reverse().map((w) => accuracyRow(utcDate(w.week_start), w)),
       );
     } else {
       document.getElementById("accuracy").closest(".scroll").hidden = true;
@@ -345,9 +346,7 @@ async function methodologyPage() {
       hourSel.disabled = true;
       messageRow(body, `Loading ${date}…`);
       try {
-        const resp = await fetch(`${DATA}paper/${date}.json`, { cache: "no-cache" });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const doc = await resp.json();
+        const doc = await load(`paper/${date}`);
         if (wanted !== date) return;
         day = doc;
         const hours = [...new Set(day.ideas.map((i) => i.snapshot_at))];
@@ -391,15 +390,6 @@ const UNAVAILABLE = {
   failed: "it could not be worked out this hour",
 };
 
-function hours(n) {
-  return `${gp.format(n)} hour${n === 1 ? "" : "s"}`;
-}
-
-// Counts across items: one item in one hour is one item-hour.
-function itemHours(n) {
-  return `${gp.format(n)} item-hour${n === 1 ? "" : "s"}`;
-}
-
 function moveCard(e) {
   const up = e.direction === "up";
   const word = up ? "Up" : "Down";
@@ -408,12 +398,12 @@ function moveCard(e) {
   const pct = size < 0.05 ? "under 0.1%" : `${size.toFixed(1)}%`;
   const facts = el("dl", { class: "facts" });
   fact(facts, "Robust z", `${e.z > 0 ? "+" : ""}${e.z.toFixed(1)}`, "a-z");
-  fact(facts, "Moving for", `${hours(e.persistence_hours)}, since ${utc(e.moving_since)}`, "a-persistence");
+  fact(facts, "Moving for", `${plural(e.persistence_hours, "hour")}, since ${utc(e.moving_since)}`, "a-persistence");
   // From the first alert hour's start to the latest one's end; the end's date only if it differs.
   const from = new Date(e.first_alert_hour);
   const to = new Date(Date.parse(e.last_alert_hour) + 3600e3);
   const sameDay = from.toISOString().slice(0, 10) === to.toISOString().slice(0, 10);
-  const span = `${utc(from.toISOString())} to ${utc(to.toISOString(), !sameDay)} (${hours(e.alert_hours)})`;
+  const span = `${utc(from.toISOString())} to ${utc(to.toISOString(), !sameDay)} (${plural(e.alert_hours, "hour")})`;
   fact(facts, "Alert hours", span, "a-alerts");
   fact(facts, "Volume", el("span", {}, amount(e.high_volume, " bought, "), amount(e.low_volume, " sold")), "a-volume");
   const evidence = el("ul", { class: "evidence" }, ...e.evidence.map((t) => el("li", { text: t })));
@@ -477,8 +467,9 @@ async function anomaliesPage() {
   const ended = feed.episodes.filter((e) => !e.ongoing);
   const cut = c.episodes_listed < c.episodes;
   const listed = cut ? ` Only ${gp.format(c.episodes_listed)} are listed: moving now first, then the newest.` : "";
+  // Counts across items: one item in one hour is one item-hour.
   document.getElementById("now-note").textContent =
-    `${gp.format(c.episodes_ongoing)} moving in the newest hour, strongest first. ${gp.format(c.episodes)} in the last 24 hours (${itemHours(c.alert_hours)} of alerts).${listed}`;
+    `${gp.format(c.episodes_ongoing)} moving in the newest hour, strongest first. ${gp.format(c.episodes)} in the last 24 hours (${plural(c.alert_hours, "item-hour")} of alerts).${listed}`;
   now.replaceChildren(...ongoing.map(moveCard));
   if (!ongoing.length) now.replaceChildren(el("li", { text: "No item is moving unusually in the newest hour. Check back after the next update." }));
   earlier.replaceChildren(...ended.map(moveCard));
@@ -488,11 +479,11 @@ async function anomaliesPage() {
   } else if (cut) {
     earlier.append(el("li", { text: `${gp.format(c.episodes - c.episodes_listed)} older moves are not listed.` }));
   }
-  fact(held, "Held back in all", itemHours(c.held_back_hours));
+  fact(held, "Held back in all", plural(c.held_back_hours, "item-hour"));
   for (const code of feed.detector.reasons) {
-    fact(held, REASON_LABEL[code] || code, itemHours(c.held_back_by_reason[code]), `r-${code}`);
+    fact(held, REASON_LABEL[code] || code, plural(c.held_back_by_reason[code], "item-hour"), `r-${code}`);
   }
-  fact(held, "No Data grade", itemHours(c.grade_unknown_hours), "a-grade");
+  fact(held, "No Data grade", plural(c.grade_unknown_hours, "item-hour"), "a-grade");
 }
 
 const PAGE = document.body.dataset.page;

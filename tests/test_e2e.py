@@ -190,3 +190,17 @@ def test_a_failing_anomaly_feed_never_stops_the_hour(run, monkeypatch, tmp_path)
     publish.validate("snapshot", json.loads((data / "snapshot.json").read_text()))
     doc = json.loads((data / "anomalies.json").read_text())
     assert doc["available"] is False and doc["unavailable_reason"] == "failed"
+
+
+def test_every_page_carries_the_attribution():
+    # ADR-0013 puts the attribution on the site. Each page has its own copy, as there is no
+    # build step to share one, so every copy must use the words the published files use.
+    pages = sorted((publish.ROOT / "site/src/ge").rglob("index.html"))
+    for phrase in (
+        "(RuneLite data before 30 September 2026, Jagex data after)",
+        "CC BY-NC-SA 3.0",
+        "Old School RuneScape is a trademark of Jagex Ltd",
+    ):
+        assert phrase in publish.ATTRIBUTION
+        for page in pages:
+            assert phrase in page.read_text(), (page, phrase)

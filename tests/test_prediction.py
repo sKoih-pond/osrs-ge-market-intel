@@ -226,6 +226,16 @@ def test_the_pages_round_the_test_band_gap_up_not_down():
         assert "within 3 points" in text and "2.9 points" not in text, page
 
 
+def test_the_methodology_page_names_the_shipped_parameters():
+    # A refit ships a new parameters file (prediction.md); the page must name the one the cards use.
+    params = paper.prediction_params()
+    fitted = datetime.fromisoformat(params["fitted_through"])
+    text = (publish.ROOT / "site/src/ge/methodology/index.html").read_text()
+    assert f"(parameters {params['params_version']})" in text
+    # Twice: how the map was fitted, and the band evidence a card names.
+    assert text.count(f"{params['calibration_days']} days to {fitted.day} {fitted:%B %Y}") == 2
+
+
 # --- The contract ------------------------------------------------------------------------------
 
 
