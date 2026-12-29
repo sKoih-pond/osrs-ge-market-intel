@@ -13,13 +13,14 @@ DIR holds gold__shadow_scores, ops__task_runs, gold__paper_record, silver__wiki_
 silver__prices_5m (.parquet), and pull.json: {"pulled_at": ISO, "tables": {"gold/shadow_scores":
 {"version", "files", "rows", "sha256"}, ...}}. Every file's SHA-256 and row count is checked
 against pull.json first. FILE holds the full SHAs of `git rev-list --first-parent
-<merge commit>~1..origin/main`, one per line. --days other than 7 is a rehearsal: the output
-says so and it is never the registered verdict.
+<merge commit>~1..github/main` (the remote that is GitHub; fetch it first, as a stale main
+drops rows through the code_version clause), one per line. --days other than 7 is a rehearsal:
+the output says so and it is never the registered verdict.
 
-Exit codes: 0 every check built so far passes, 1 one fails, 2 refused (a trap or contract fault;
-no verdict file is written). Built so far: the counted rows and the shadow days, the exclusion
-table, the traps, the record's coverage, check (a)1 and check (a)2. Checks (b) and (c) are not
-built yet, so the week's verdict reads "incomplete".
+Exit codes: 0 every check built so far passes, 1 one fails, 2 refused or crashed (a trap, a
+contract fault or an error; no verdict file is left in OUTDIR). Built so far: the counted rows
+and the shadow days, the exclusion table, the traps, the record's coverage, check (a)1 and check
+(a)2. Checks (b) and (c) are not built yet, so the week's verdict reads "incomplete".
 
 Readings of the registration (each is printed in the output too):
 - The counted view and the first-day query run verbatim: the probe's copy must equal the
@@ -40,7 +41,10 @@ Readings of the registration (each is printed in the output too):
   outage hour published with no ideas (which the shadow cannot log) counts as not logged; the
   share without such hours is printed beside it, not deciding.
 - "Fails" in the exclusion table: rows failing a clause (inside the exists: rows whose hour has
-  no shadow_casual_v2 run row passing it); "alone": rows that fail that clause and no other.
+  no shadow_casual_v2 run row passing it); "admitted if dropped": rows the view gains when that
+  clause alone is dropped. Neither column adds up across clauses.
+- A shadow-day github-actions shadow row whose run has no single hourly row refuses, as (a)2
+  could not see that run; other orchestrators' such rows are counted and reported.
 - Every shadow-day hour with casual-v1 idea rows must hold paper-v1 record rows and be covered
   by a successful score_paper run (first_hour to last_hour, less its waiting list), or the
   week cannot be judged yet and the probe refuses.
@@ -52,6 +56,7 @@ import re
 import statistics
 import sys
 import tempfile
+import traceback
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -250,6 +255,8 @@ def registered_sql():
     sha = re.search(r"s\.artefact_sha256 = '([0-9a-f]{64})'", view)[1]
     if f"**SHA-256:** `{sha}`" not in text:
         raise Refused("the SHA-256 in the query is not the one the registration names")
+    if f"**version:** `{REGISTERED_VERSION}`" not in text:
+        raise Refused(f"the registration does not name the version {REGISTERED_VERSION}")
     return view, query, sha
 
 
@@ -297,6 +304,12 @@ def traps(con, runs, shas, notes):
             )
     out["short_code_versions"] = short
     seen = {r["code_version"] for r in shadow_rows}
+    foreign = Counter(
+        r["code_version"] for r in shadow_rows if SHA40.fullmatch(r["code_version"] or "")
+    )
+    out["full_shas_not_in_file"] = {c: n for c, n in foreign.items() if c not in shas}
+    for c, n in sorted(out["full_shas_not_in_file"].items()):
+        say(f"  shadow code_version {c} is not in FILE: {n} rows (a branch, or a stale FILE)")
     out["main_commits_seen"] = [s for s in shas if s in seen]
     say(f"  main commits with shadow rows: {len(out['main_commits_seen'])} of {len(shas)}")
 
@@ -414,8 +427,9 @@ def exclusion(con, view, sha, lo, hi):
     """What each clause of the registered view excludes. "fails": rows failing that clause; for
     a clause inside the exists, rows whose hour has no shadow_casual_v2 run row passing it (the
     task line: no shadow_casual_v2 row for the hour; the interval_end line: no run row of any
-    task for the hour). "alone": rows the view gains when that clause alone is dropped from its
-    text (replaced by true), so rows that fail it and nothing else."""
+    task for the hour). "Admitted if dropped": rows the view gains when that clause alone is
+    dropped from its text (replaced by true). Neither adds up across clauses: inside the exists a
+    row can fail one clause on one run row and another on another."""
     sha_clause = f"s.artefact_sha256 = '{sha}'"
     exists = view[view.index("exists (") :]
     clauses = [("artefact_sha256", sha_clause), ("logged_at within the hour", ROW_CLAUSES[0])]
@@ -462,9 +476,19 @@ def exclusion(con, view, sha, lo, hi):
                     "clause": name,
                     "fails_rows": fails[0],
                     "fails_hours": fails[1],
-                    "alone_rows": alone[0],
-                    "alone_hours": alone[1],
+                    "admitted_if_dropped_rows": alone[0],
+                    "admitted_if_dropped_hours": alone[1],
                 }
+            )
+        recomposed = n(
+            f"select * from shadow_scores s where not ({sha_clause} and {ROW_CLAUSES[0]} and "
+            f"{exists})",
+            where,
+        )
+        if recomposed[0] != total[0] - counted[0]:
+            raise Refused(
+                f"exclusion ({scope}): the three clauses exclude {recomposed[0]} rows, the view "
+                f"{total[0] - counted[0]}: the view is not the clauses the probe reads"
             )
         table[scope] = {
             "rows": total[0],
@@ -472,6 +496,7 @@ def exclusion(con, view, sha, lo, hi):
             "counted_rows": counted[0],
             "counted_hours": counted[1],
             "excluded_rows": total[0] - counted[0],
+            "excluded_rows_by_the_three_clauses": recomposed[0],
             "clauses": rows,
         }
     con.sql("drop view if exists relaxed")
@@ -481,11 +506,14 @@ def exclusion(con, view, sha, lo, hi):
             f"{t['counted_rows']:,} counted ({t['counted_hours']} hours) + "
             f"{t['excluded_rows']:,} excluded"
         )
-        say(f"  {'clause':<75} {'fails rows/hours':>17} {'alone rows/hours':>17}")
+        say(
+            f"  {'clause':<75} {'fails rows/hours':>17} {'admitted if dropped':>20}"
+            " (neither column adds up)"
+        )
         for c in t["clauses"]:
             say(
                 f"  {c['clause']:<75} {c['fails_rows']:>10,}/{c['fails_hours']:<6} "
-                f"{c['alone_rows']:>10,}/{c['alone_hours']:<6}"
+                f"{c['admitted_if_dropped_rows']:>13,}/{c['admitted_if_dropped_hours']:<6}"
             )
     return table
 
@@ -554,7 +582,7 @@ def check_a1(con, runs, hours, no_ideas, notes):
         "share": round(share, 4) if share is not None else None,
         "logged_hours_not_published": sorted(iso(h) for h in logged - published),
         "published_hours_not_logged": sorted(iso(h) for h in published - logged),
-        "pass": share is not None and share >= LOGGED_SHARE,
+        "pass": bool(published) and 20 * len(published & logged) >= 19 * len(published),
     }
     empty = {datetime.fromisoformat(h) for h in no_ideas} & published
     rest = published - empty
@@ -599,13 +627,14 @@ def holds(runs):
     for r in runs:
         if r["task"] == "hourly":
             hourly.setdefault((r["run_id"], r["interval_end"]), []).append(r)
-    out = []
+    out, unlinked = [], []
     for s in runs:
         if s["task"] != "shadow_casual_v2":
             continue
         hs = hourly.get((s["run_id"], s["interval_end"]), [])
         if len(hs) != 1:
-            continue  # reported by the traps
+            unlinked.append(s)
+            continue
         h = hs[0]
         start = max(next_slot(h["started_at"]), s["started_at"])
         hold = h["finished_at"] - start
@@ -620,7 +649,7 @@ def holds(runs):
                 "hold": max(hold, timedelta(0)),
             }
         )
-    return out
+    return out, unlinked
 
 
 def first_runs(runs):
@@ -641,7 +670,14 @@ def first_runs(runs):
 def check_a2(runs, hours, before):
     """(a)2: no hold over 4 minutes, and no AT4 miss next to a run with a hold."""
     hs = set(hours)
-    all_holds = holds(runs)
+    all_holds, unlinked = holds(runs)
+    unlinked = [x for x in unlinked if x["interval_end"] in hs]
+    gha = [x for x in unlinked if x["orchestrator"] == "github-actions"]
+    if gha:
+        raise Refused(
+            f"{len(gha)} shadow-day github-actions shadow rows have no single hourly row (first "
+            f"{gha[0]['run_id']} for {iso(gha[0]['interval_end'])}): (a)2 cannot see those runs"
+        )
     week = [x for x in all_holds if x["hour"] in hs]
     long = [x for x in week if x["hold"] > HOLD_MAX]
     held = [x for x in all_holds if x["hold"] > timedelta(0)]
@@ -691,6 +727,9 @@ def check_a2(runs, hours, before):
         }
     out = {
         "runs_with_a_shadow_row": len(week),
+        "other_orchestrator_shadow_rows_without_one_hourly_row": [
+            f"{x['run_id']} ({x['orchestrator']}) {iso(x['interval_end'])}" for x in unlinked
+        ],
         "runs_with_a_hold": sum(x["hold"] > timedelta(0) for x in week),
         "longest_hold_s": secs(max((x["hold"] for x in week), default=timedelta(0))),
         "holds": [
@@ -718,6 +757,7 @@ def check_a2(runs, hours, before):
         f"(a)2 holds: {out['runs_with_a_hold']} of {out['runs_with_a_shadow_row']} runs held the "
         f"next slot, longest {out['longest_hold_s']} s, {len(long)} over 4 min; {len(late)} hours "
         f"missed AT4, {len(blamed)} next to a hold: {'PASS' if out['pass'] else 'FAIL'}"
+        f"{f'; {len(unlinked)} non-GHA shadow rows had no hourly row' if unlinked else ''}"
     )
     for x in out["holds"]:
         say(f"  hold {x['hold_s']} s: {x['run_id']} ({x['orchestrator']}) for {x['hour']}")
@@ -736,6 +776,9 @@ def check_a2(runs, hours, before):
 
 def judge(cache, commits, model_path, out_dir, days=DAYS):
     cache, out_dir = Path(cache), Path(out_dir)
+    (out_dir / "shadow_verdict.json").unlink(missing_ok=True)  # a refusal leaves no old verdict
+    if days < 1:
+        raise Refused(f"--days {days}: needs at least one day")
     notes = []
     model = shadow.load_model(Path(model_path))
     view, query, sha = registered_sql()
@@ -1077,7 +1120,7 @@ def selftest():
         w[k] = [r for r in w[k] if r["snapshot_at"] != x[11]]
     res = st_judge(copy.deepcopy(w))
     cl = {c["clause"]: c for c in res["exclusion"]["shadow_days"]["clauses"]}
-    alone = {k: v["alone_hours"] for k, v in cl.items()}
+    alone = {k: v["admitted_if_dropped_hours"] for k, v in cl.items()}
     check("artefact_sha256 excludes the other artefact's hour alone", alone["artefact_sha256"] == 1)
     check("a logged_at exactly an hour late is excluded", alone["logged_at within the hour"] == 1)
     check(
@@ -1113,8 +1156,8 @@ def selftest():
     )
     ex = res["exclusion"]["shadow_days"]
     check(
-        "rows reconcile: total = counted + excluded",
-        ex["rows"] == ex["counted_rows"] + ex["excluded_rows"],
+        "the three clauses recomposed exclude the view's excluded rows, and some",
+        ex["excluded_rows_by_the_three_clauses"] == ex["excluded_rows"] > 0,
     )
     check(
         "the short SHA is diagnosed",
@@ -1143,6 +1186,58 @@ def selftest():
         "the x[2] run held the next slot", any(h["hour"] == iso(x[2]) for h in res["a2"]["holds"])
     )
 
+    # The pass path: the unmodified world passes (a), and 95% is the line.
+    res = st_judge(copy.deepcopy(st_world()))
+    check(
+        "the unmodified world logs every hour and passes (a)",
+        res["a1"]["share"] == 1.0 and res["a2"]["pass"] and res["a_pass"],
+    )
+    for dropped, passes in ((2, True), (3, False)):
+        t = copy.deepcopy(st_world())
+        gone = {d1 + (5 + k) * HOUR for k in range(dropped)}
+        for r in t["rows"]:
+            if r["snapshot_at"] in gone:
+                r["artefact_sha256"] = "0" * 64
+        if passes:  # and a local run's shadow row with no hourly row is reported, not refused
+            extra = dict(st_runs_of(t, d1 + 9 * HOUR, "shadow_casual_v2")[0])
+            t["runs"].append({**extra, "run_id": "local-x", "orchestrator": "local"})
+        res = st_judge(t)
+        check(
+            f"{48 - dropped} of 48 logged hours {'passes' if passes else 'fails'} (a)1",
+            res["a1"]["logged_published_hours"] == 48 - dropped and res["a1"]["pass"] is passes,
+        )
+        if passes:
+            check(
+                "a local shadow row with no hourly row is reported, not refused",
+                res["a2"]["other_orchestrator_shadow_rows_without_one_hourly_row"]
+                == [f"local-x (local) {iso(d1 + 9 * HOUR)}"],
+            )
+    # A github-actions shadow row with no hourly row refuses: (a)2 could not see its run.
+    g = copy.deepcopy(st_world())
+    g["runs"] = [
+        r for r in g["runs"] if not (r["task"] == "hourly" and r["interval_end"] == d1 + 9 * HOUR)
+    ]
+    check(
+        "a GHA shadow row with no hourly row refuses",
+        refuses(lambda: st_judge(g), "no single hourly row"),
+    )
+    # --days 0 refuses; a crash exits 2 and leaves no old verdict behind.
+    check("--days 0 refuses", refuses(lambda: st_judge(st_world(), days=0), "at least one day"))
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "out"
+        out.mkdir()
+        (out / "shadow_verdict.json").write_text("{}")
+        argv = sys.argv
+        sys.argv = [argv[0], "judge", "--cache", d, "--main-commits", d, "--model"]
+        sys.argv += [str(shadow.MODEL), "--out", str(out)]
+        try:
+            rc = main()
+        finally:
+            sys.argv = argv
+        check(
+            "a crash exits 2 and leaves no old verdict",
+            rc == 2 and not (out / "shadow_verdict.json").exists(),
+        )
     # A zero count refuses.
     z = copy.deepcopy(st_world())
     for r in z["rows"]:
@@ -1286,6 +1381,10 @@ def main():
         result = judge(args.cache, args.main_commits, args.model, args.out, args.days)
     except Refused as exc:
         say(f"REFUSED: {exc}", "No verdict: fix the input or wait, then run again.")
+        return 2
+    except Exception:
+        traceback.print_exc()
+        say("CRASHED: no verdict (exit 2, not a failed check).")
         return 2
     return 0 if result["a_pass"] else 1
 
