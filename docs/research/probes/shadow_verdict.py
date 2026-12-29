@@ -4,9 +4,10 @@ writes nothing but OUTDIR/verdict.json and OUTDIR/verdict.md, aggregates only (n
 row, no item id): every figure, each clause's pass or fail, the verdict by the registration's
 (d), the SHA-256 of every input and the probe's git commit.
 
-Run it at 4291d03, or at any commit where src/ge_intel/shadow.py,
+Run it at 4291d03, or at any commit where src/ge_intel/shadow.py, src/ge_intel/ops.py,
+src/ge_intel/paper.py, src/ge_intel/seeds/not_flippable.csv,
 docs/research/probes/prediction_gate.py and docs/research/probes/shadow_parity.py are unchanged
-from 4291d03: the verdict leans on all three.
+from 4291d03: the verdict leans on all six.
 
 usage: PYTHONPATH=src .venv/bin/python docs/research/probes/shadow_verdict.py judge --cache DIR
        --main-commits FILE --model src/ge_intel/models/casual-v2.json --out OUTDIR [--days 7]
@@ -56,12 +57,13 @@ Readings of the registration (each is printed in the output too):
   record rows of an hour a successful score_paper run had covered (first_hour to last_hour,
   less its waiting list) by finished_at <= logged_at; mart casual-v1 idea rows of hours in
   (hour - 26 h, hour] whose first successful build_snapshot finished <= logged_at; price rows
-  of a bucket whose manifest row (the earliest, if several) has fetched_at <= logged_at. Price
-  rows with no manifest row are never there (ingest writes facts first, manifest second, and
-  re-fetches such a bucket). logged_at is stamped when the task starts, before it reads, so an
-  input landing during the task was visible online yet is not there by this rule; the count of
-  late price rows is printed. A mart hour built again after logged_at is warned about: the cache
-  holds the later rows (a backfill or forced rebuild replaces the hour).
+  of a bucket whose manifest row (the earliest, if several) has fetched_at <= logged_at. A row
+  of these windows that never became available (no covering score_paper run, no successful
+  build_snapshot, or a price row with no manifest row, which ingest re-fetches with one) means
+  the pull is not whole, and (b) refuses. logged_at is stamped when the task starts, before it
+  reads, so an input landing during the task was visible online yet is not there by this rule;
+  the count of late price rows is printed. A mart hour built again after logged_at is warned
+  about: the cache holds the later rows (a backfill or forced rebuild replaces the hour).
 - (b)'s offline record is the as-of record rows and mart rows in one table: the mart rows have no
   horizon, so they add no steps, and they carry the side (members from the latest idea at or
   before the hour across both) and the pool (mart rows at the hour, rank <= 100, not on the
@@ -82,15 +84,21 @@ Readings of the registration (each is printed in the output too):
   rank gives nine picks (prediction_gate.rankings). The gain, its interval
   (prediction_gate.boot: 2,000 day-block resamples of the days with a counted hour, seed
   20261219) and the Brier scores are prediction_gate.evaluate's; the clauses are its gate
-  result ((c)1 the rounded lower end above 0, as the gate decided). Fewer days than --days is
-  warned about. The daily gains are recomputed by plain SQL over the counted rows and the
-  record, and must agree.
+  result ((c)1 the rounded lower end above 0, as the gate decided). The registration resamples
+  the seven days, so a shadow day with no counted hour leaves (c) not judgeable: fewer days than
+  --days refuses (or, when (a) or (b) fails, leaves (c) not judged). The daily gains are
+  recomputed by plain SQL over the counted rows and the record, and must agree.
 - (c)2's baseline is prediction-baseline-v1 at the artefact's alpha, calibrated by
   prediction_gate.calibrators' map for each idea's Monday week. Every evaluated idea needs a
   calibrated baseline ("on the same ideas"), or (c) cannot be judged. The logged p_baseline's
   Brier is reported, not deciding.
-- A week that cannot be judged on (c) refuses when (a) and (b) pass; when they fail, the
-  verdict fails on them and (c) is reported as not judgeable.
+- A week that cannot be judged on (b) refuses when (a) passes, and one that cannot be judged on
+  (c) refuses when (a) and (b) pass; when they fail, the verdict fails on them and the clause
+  that could not be judged is reported as not judgeable ("; (b) not judged").
+- Every table of the pull must hold rows: an empty one is an incomplete pull and refuses.
+- A shadow-day (snapshot_at, item_id) counted twice refuses (an hour is never rewritten), as
+  does a counted hour with a logged_at inside no qualifying run row's start and end, or with a
+  row count that is not its qualifying run rows' `logged`.
 - Matched first (prediction_gate.matched_first) and a cross-check (the shadow days' record
   rows against paper.score run here on the cache, rows differing on bought_qty, realised_gp,
   outcome or horizon) are reported only; neither chooses a figure, and either may read "not
@@ -100,6 +108,7 @@ Readings of the registration (each is printed in the output too):
 
 import argparse
 import json
+import math
 import re
 import statistics
 import subprocess
@@ -268,6 +277,16 @@ def next_slot(t):
     )
 
 
+def prev_slot(t):
+    """The last scheduled slot (:06:00 or :26:00) at or before `t`."""
+    base = t.replace(minute=0, second=0, microsecond=0)
+    return max(
+        base + timedelta(minutes=m)
+        for m in (SLOTS[-1] - 60, *SLOTS)
+        if base + timedelta(minutes=m) <= t
+    )
+
+
 # --- inputs ------------------------------------------------------------------------------------
 
 
@@ -296,6 +315,8 @@ def load(cache):
             raise Refused(f"{name}: SHA-256 {digest} is not pull.json's {entry['sha256']}")
         if rows != entry["rows"]:
             raise Refused(f"{name}: {rows} rows, pull.json says {entry['rows']}")
+        if not rows:
+            raise Refused(f"{name}: no rows: an empty table is an incomplete pull")
         con.sql(f"create view {view} as select * from read_parquet('{f}')")
         types = dict(con.sql(f"select column_name, column_type from (describe {view})").fetchall())
         for col, arrow in COLUMNS[view].items():
@@ -448,7 +469,10 @@ def traps(con, runs, shas, notes):
 
 def link_counted(con, runs, shas, notes):
     """Each counted hour against the run that logged it: one qualifying run row, one logged_at
-    inside that row's start and end, and as many rows as its `logged`."""
+    inside that row's start and end, and as many rows as its `logged`. A logged_at inside no
+    qualifying run row's start and end, or a row count that is not the qualifying rows' `logged`,
+    means the counted rows are not the rows a run logged: the probe refuses. More than one
+    qualifying row or logged_at is warned about."""
     main = set(shas)
     qualifying = {}
     for r in runs:
@@ -461,13 +485,16 @@ def link_counted(con, runs, shas, notes):
         ):
             qualifying.setdefault(r["interval_end"], []).append(r)
     hours = con.sql(
-        "select snapshot_at, count(*), min(logged_at), max(logged_at), count(distinct logged_at) "
-        "from counted group by 1 order by 1"
+        "select snapshot_at, count(*), min(logged_at), list(distinct logged_at), "
+        "count(distinct logged_at) from counted group by 1 order by 1"
     ).fetchall()
-    faults = []
-    for h, n, lo, _hi, k in hours:
+    faults, fatal = [], []
+    for h, n, lo, ts, k in hours:
         rs = qualifying.get(h, [])
         r = rs[0] if len(rs) == 1 else None
+        inside = all(any(q["started_at"] <= t <= q["finished_at"] for q in rs) for t in ts)
+        if not inside or sum(logged_value(q["d"]) for q in rs) != n:
+            fatal.append(iso(h))
         ok = (
             r is not None
             and k == 1
@@ -490,6 +517,11 @@ def link_counted(con, runs, shas, notes):
         f"  counted hours linked to the run that logged them: {len(hours) - len(faults)} of "
         f"{len(hours)}"
     )
+    if fatal:
+        raise Refused(
+            f"{len(fatal)} counted hours (first {fatal[0]}) have a logged_at inside no qualifying "
+            "run row, or rows the run did not log: the counted rows are not a run's"
+        )
     return {"counted_hours": len(hours), "link_faults": faults}
 
 
@@ -689,7 +721,9 @@ def check_a1(con, runs, hours, no_ideas, notes):
         )
     say(
         f"(a)1 logged hours: {out['logged_published_hours']} of {out['published_hours']} published "
-        f"hours = {out['share']} (needs >= {LOGGED_SHARE}): {'PASS' if out['pass'] else 'FAIL'}"
+        f"hours = {out['share']} (needs >= {LOGGED_SHARE}): {'PASS' if out['pass'] else 'FAIL'}; "
+        f"{len(empty)} published with no ideas, share without them (not deciding) "
+        f"{out['share_without_no_idea_hours_not_deciding']}"
     )
     if out["published_hours_not_logged"]:
         say("  published, not logged:")
@@ -761,7 +795,7 @@ def check_a2(runs, hours, before):
     long = [x for x in week if x["hold"] > HOLD_MAX]
     held = [x for x in all_holds if x["hold"] > timedelta(0)]
     firsts = first_runs(runs)
-    late, blamed, notes = [], [], []
+    late, blamed, notes, anchors = [], [], [], []
     for h in hours:
         fp = firsts.get(h)
         if fp is not None and fp[0] - h <= ops.ON_TIME:
@@ -773,6 +807,7 @@ def check_a2(runs, hours, before):
             notes.append(f"{iso(h)}: {kind}")
         else:
             anchor, kind = fp[1], f"first published {secs(fp[0] - h)} s after its end"
+        anchors.append(anchor)
         near = [x for x in held if anchor - BEFORE <= x["run_end"] <= anchor]
         late.append({"hour": iso(h), "kind": kind, "anchor": iso(anchor), "held_by": len(near)})
         for x in near:
@@ -804,6 +839,21 @@ def check_a2(runs, hours, before):
             "p95_s": p95(ds),
             "max_s": max(ds, default=None),
         }
+    # Not deciding: how far (a)2 leans on the hourly row's started_at being after the slot it
+    # was scheduled for. A run that started a little after a slot is read as waiting for the
+    # next one; if its started_at was stamped late, it was the slot just passed it waited on.
+    soon = [x for x in week if x["run_start"] - prev_slot(x["run_start"]) <= timedelta(minutes=2)]
+    alt = [x["run_end"] - max(prev_slot(x["run_start"]), x["shadow_start"]) for x in soon]
+    sensitivity = {
+        "runs_started_within_2_min_after_a_slot": len(soon),
+        "their_longest_hold_from_that_slot_s": secs(max([*alt, timedelta(0)])),
+        "longest_run_end_after_shadow_start_s": secs(
+            max([x["run_end"] - x["shadow_start"] for x in week] + [timedelta(0)])
+        ),
+        "late_hours_with_a_shadow_run_ending_in_the_10_min_before": sum(
+            any(a - BEFORE <= x["run_end"] <= a for x in all_holds) for a in anchors
+        ),
+    }
     out = {
         "runs_with_a_shadow_row": len(week),
         "other_orchestrator_shadow_rows_without_one_hourly_row": [
@@ -829,6 +879,7 @@ def check_a2(runs, hours, before):
             "shadow_days": period(hours),
             "seven_days_before": period(before),
             "shadow_task_duration": durations,
+            "start_time_sensitivity_not_deciding": sensitivity,
         },
         "notes": notes,
     }
@@ -1018,7 +1069,7 @@ class Pair:
 
     def add(self, h, item, a, b):
         self.rows += 1
-        if a is None or b is None:
+        if a is None or b is None or not (math.isfinite(a) and math.isfinite(b)):
             self.missing += 1
             self.mismatches += 1
             self.worst.append((float("inf"), iso(h), item, a, b))
@@ -1054,6 +1105,12 @@ def check_b(con, runs, model, lo, hi, notes):
     inputs beside it (diagnostic only)."""
     say("check (b): online and offline parity")
     inputs, builds = available(con, runs, lo, hi, notes)
+    never = {k: v["never_available"] for k, v in inputs.items() if v["never_available"]}
+    if never:
+        raise Refused(
+            f"(b): input rows that never became available {never} (no covering score_paper run, "
+            "no successful build_snapshot or no manifest record): the pull is not whole"
+        )
     logged = {}
     dups = 0
     rel = con.sql(
@@ -1253,7 +1310,7 @@ def c_pool(con, logged, alpha, last_hour):
     for r in ev:
         p, pb, rank, logged_rank = logged[(r["snapshot_at"], r["item_id"])]
         bad_rank += logged_rank != r["idea_rank"]
-        null += r["realised_gp"] is None or p is None
+        null += r["realised_gp"] is None or p is None or not math.isfinite(p)
         c = cals.get(gate.monday(r["snapshot_at"]))
         r["_p"], r["_p_logged_baseline"], r["_rank"] = p, pb, rank
         r["_score"] = -rank if rank is not None else float("-inf")
@@ -1263,7 +1320,9 @@ def c_pool(con, logged, alpha, last_hour):
     if bad_rank:
         raise NotJudgeable(f"{bad_rank} counted rows' idea_rank is not the record's")
     if null:
-        raise NotJudgeable(f"{null} evaluated ideas have no realised GP or no logged p_model")
+        raise NotJudgeable(
+            f"{null} evaluated ideas have no realised GP or no finite logged p_model"
+        )
     in_top = con.sql(
         "select count(distinct snapshot_at) from scored where published and not_flippable and "
         f"idea_rank <= {gate.TOP} and snapshot_at in (select unnest(?))",
@@ -1301,6 +1360,11 @@ def c_measures(ev, days):
             "week, or no record at their hour)"
         )
     out, keys = gate.evaluate(ev)
+    if out["days"] < days:
+        raise NotJudgeable(
+            f"(c)1: {out['days']} of {days} shadow days have a counted hour; the registration "
+            "resamples all of them"
+        )
     for h, (cand, _base) in keys.items():
         picked = {(h, r["item_id"]) for r in by_hour[h] if r["_rank"] is not None}
         if set(cand) != picked:
@@ -1312,6 +1376,7 @@ def c_measures(ev, days):
         "mean_daily_gain": out["mean_daily_gain"],
         "ci90": out["gain_ci90"],
         "lower_end": out["gain_ci90"][0],
+        "lower_end_rule": "prediction_gate's own: the lower end rounded to whole GP, above 0",
         "share_of_resamples_above_0": out["bootstrap"]["share_of_resamples_above_0"],
         "days": out["days"],
         "days_expected": days,
@@ -1439,12 +1504,6 @@ def check_c(con, cache, lo, hi, model, days, notes):
             f"the gate's daily gains {res['measures']['daily_gains']} are not the plain SQL's "
             f"{plain}"
         )
-    if res["c1"]["days"] < days:
-        warn(
-            notes,
-            f"(c)1: {res['c1']['days']} of {days} shadow days have a counted hour; the bootstrap "
-            "resamples those days only",
-        )
     try:  # optional readings: a failure here costs no figure
         picks = sorted({k for c, b in keys.values() for k in c + b})
         mf, n_mf = gate.matched_first(c2con, picks)
@@ -1471,7 +1530,8 @@ def check_c(con, cache, lo, hi, model, days, notes):
         f"  hours {res['hours']}, ideas {res['ideas']}, days {c1['days']}; hours with the bond in "
         f"casual-v1's top 10: {info['hours_with_bond_in_top_10']}; maps {info['calibration_maps']}",
         f"(c)1 mean daily gain {c1['mean_daily_gain']:,} GP, 90% interval {c1['ci90']}, share of "
-        f"resamples above 0 {c1['share_of_resamples_above_0']}: {'PASS' if c1['pass'] else 'FAIL'}",
+        f"resamples above 0 {c1['share_of_resamples_above_0']} (rule: {c1['lower_end_rule']}): "
+        f"{'PASS' if c1['pass'] else 'FAIL'}",
         f"(c)2 Brier model {c2['brier_model']} vs baseline calibrated "
         f"{c2['brier_baseline_calibrated']} on {c2['ideas']:,} ideas: "
         f"{'PASS' if c2['pass'] else 'FAIL'}",
@@ -1491,6 +1551,9 @@ LEANS_ON = (  # must be as at BASE_COMMIT (the docstring's run rule)
     "docs/research/probes/prediction_gate.py",
     "docs/research/probes/shadow_parity.py",
     "src/ge_intel/shadow.py",
+    "src/ge_intel/ops.py",  # ON_TIME, first_publish_times, freshness
+    "src/ge_intel/paper.py",  # PUBLISHED_RANK, GRADE_DAYS, SCORER_VERSION, score_sql
+    "src/ge_intel/seeds/not_flippable.csv",  # paper.register_not_flippable
 )
 PROBE = "docs/research/probes/shadow_verdict.py"
 BASE_COMMIT = "4291d03"
@@ -1515,7 +1578,7 @@ def git(*args):
 
 def provenance(cache, commits, model_path, days, notes):
     """The SHA-256 of every input and of the files the verdict leans on, and the probe's commit.
-    The three files must be as at BASE_COMMIT: a registered run refuses if one changed, a
+    The LEANS_ON files must be as at BASE_COMMIT: a registered run refuses if one changed, a
     rehearsal warns; a tree with uncommitted changes, or no git, is warned about."""
     tables = json.loads((cache / "pull.json").read_text())["tables"]
     changed = git("diff", "--name-only", BASE_COMMIT, "--", *LEANS_ON)
@@ -1572,19 +1635,27 @@ def markdown(r):
         "| clause | result | figures |",
         "|---|---|---|",
         f"| (a)1 logged share | {yes[r['clauses']['(a)1']]} | {r['a1']['logged_published_hours']}"
-        f" of {r['a1']['published_hours']} published hours = {r['a1']['share']} (needs >= 0.95) |",
+        f" of {r['a1']['published_hours']} published hours = {r['a1']['share']} (needs >= 0.95); "
+        f"{len(r['a1']['published_hours_with_no_ideas'])} of them published no ideas (nothing to "
+        f"log); share without those, not deciding: "
+        f"{r['a1']['share_without_no_idea_hours_not_deciding']} |",
         f"| (a)2 holds | {yes[r['clauses']['(a)2']]} | {r['a2']['holds_over_4_min']} holds over "
         f"4 min, longest {r['a2']['longest_hold_s']} s, "
         f"{len(r['a2']['late_hours_next_to_a_hold'])} late hours next to a hold |",
-        f"| (b) parity | {yes[r['clauses']['(b)']]} | {r['b']['rows_compared']:,} of "
-        f"{r['b']['counted_rows_in_shadow_days']:,} rows compared, "
-        f"{r['b']['pairs']['logged_vs_offline']['mismatches']} over {TOL} |",
     ]
+    if r["b"].get("judgeable", True):
+        lines += [
+            f"| (b) parity | {yes[r['clauses']['(b)']]} | {r['b']['rows_compared']:,} of "
+            f"{r['b']['counted_rows_in_shadow_days']:,} rows compared, "
+            f"{r['b']['pairs']['logged_vs_offline']['mismatches']} over {TOL} |",
+        ]
+    else:
+        lines += [f"| (b) | not judgeable | {r['b']['reason']} |"]
     if c.get("judgeable"):
         c1, c2, rp, m = c["c1"], c["c2"], c["reported"], c["measures"]
         lines += [
             f"| (c)1 gain | {yes[c1['pass']]} | mean daily gain {c1['mean_daily_gain']:,} GP, "
-            f"90% interval {c1['ci90']} over {c1['days']} days |",
+            f"90% interval {c1['ci90']} over {c1['days']} days ({c1['lower_end_rule']}) |",
             f"| (c)2 Brier | {yes[c2['pass']]} | model {c2['brier_model']} vs baseline "
             f"calibrated {c2['brier_baseline_calibrated']} on {c2['ideas']:,} ideas |",
             "",
@@ -1705,16 +1776,32 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
     say(f"  pulled {secs(pulled - hours[-1]) / 3600:.1f} hours after the last shadow-day hour")
     if pulled < hours[-1] + ops.ON_TIME:
         raise Refused("pulled before the last shadow-day hour's 45-minute deadline")
+    dup = con.sql(
+        "select count(*), min(snapshot_at) from (select snapshot_at from counted where "
+        f"snapshot_at >= {gate.ts(lo)} and snapshot_at < {gate.ts(hi)} "
+        "group by snapshot_at, item_id having count(*) > 1)"
+    ).fetchone()
+    if dup[0]:
+        raise Refused(
+            f"{dup[0]} shadow-day (snapshot_at, item_id) keys are counted more than once (first "
+            f"{iso(dup[1])}): an hour logged twice cannot be judged"
+        )
     link = link_counted(con, runs, shas, notes)
     excl = exclusion(con, view, sha, lo, hi)
     cover = coverage(con, runs, hours, notes)
     a1 = check_a1(con, runs, hours, cover["no_ideas"], notes)
     a2 = check_a2(runs, hours, before)
-    b = check_b(con, runs, model, lo, hi, notes)
     passed = a1["pass"] and a2["pass"]
+    try:  # a refusal here leaves no verdict, unless (a) has failed already
+        b = check_b(con, runs, model, lo, hi, notes)
+    except Refused as exc:
+        if passed:
+            raise
+        warn(notes, f"(b) cannot be judged ({exc}); the verdict stands on the failing (a)")
+        b = {"judgeable": False, "reason": str(exc), "pass": None}
     try:
         c = check_c(con, cache, lo, hi, model, days, notes)
-    except NotJudgeable as exc:
+    except Refused as exc:
         if passed and b["pass"]:
             raise Refused(f"(c) cannot be judged: {exc}") from exc
         warn(notes, f"(c) cannot be judged ({exc}); the verdict stands on the failing (a) or (b)")
@@ -1773,13 +1860,13 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
 
 def verdict_of(clauses):
     """(d): the shadow passes only if every clause holds; a fail names the clauses that failed,
-    and says so when (c) could not be judged (its clauses are None)."""
+    and says so when (b) or (c) could not be judged (its clauses are None)."""
     if all(v is True for v in clauses.values()):
         return True, "pass"
     failed = [k for k, v in clauses.items() if v is False]
-    unjudged = "(c) not judged" if any(v is None for v in clauses.values()) else ""
-    return False, "fail" + (f" on {', '.join(failed)}" if failed else "") + (
-        f"; {unjudged}" if unjudged else ""
+    unjudged = sorted({k[:3] for k, v in clauses.items() if v is None})  # "(b)", "(c)"
+    return False, "fail" + (f" on {', '.join(failed)}" if failed else "") + "".join(
+        f"; {u} not judged" for u in unjudged
     )
 
 
@@ -2165,8 +2252,8 @@ def st_c_scored(hours_from):
     return rows
 
 
-def st_c_pool(rows, logged, perfect=True):
-    """c_pool on `rows`, an empty price table and `logged`, then c_measures over one day."""
+def st_c_pool(rows, logged, perfect=True, days=1):
+    """c_pool on `rows`, an empty price table and `logged`, then c_measures over `days`."""
     con = duckdb.connect()
     con.sql("set TimeZone = 'UTC'")
     con.register("scored_rows", pa.Table.from_pylist(rows))
@@ -2178,7 +2265,7 @@ def st_c_pool(rows, logged, perfect=True):
     y = {(r["snapshot_at"], r["item_id"]): r["realised_gp"] > 0 for r in st_c_scored(C_DAY)}
     full = {k: ((y[k] if perfect else 1 - y[k]) * 0.98 + 0.01, 0.5, *v) for k, v in logged.items()}
     ev, info = c_pool(con, full, 10, C_DAY + 2 * HOUR)
-    return (ev, info, *c_measures(ev, 1))
+    return (ev, info, *c_measures(ev, days))
 
 
 def st_c_unit(check):
@@ -2234,6 +2321,10 @@ def st_c_unit(check):
         "(c): an hour whose candidate_rank is not 1 to 10 once each cannot be judged",
         refuses(lambda: st_c_pool(rows, gap), "candidate_rank is not 1 to 10"),
     )
+    check(
+        "(c)1: a shadow day with no counted hour cannot be judged",
+        refuses(lambda: st_c_pool(rows, logged, days=2), "1 of 2 shadow days"),
+    )
     short = st_c_scored(C_DAY - 5 * DAY)
     check(
         "(c)2: no baseline map (5 days of record) cannot be judged",
@@ -2262,6 +2353,12 @@ def selftest():
     check("slot after :07 is :26", next_slot(t + 7 * m) == t + 26 * m)
     check("slot after :27 is next hour's :06", next_slot(t + 27 * m) == t + 66 * m)
     check("slot after exactly :06:00 is :26", next_slot(t + 6 * m) == t + 26 * m)
+    check(
+        "slot at or before :03 is the hour before's :26, at :06:00 is :06, at :30 is :26",
+        prev_slot(t + 3 * m) == t - 34 * m
+        and prev_slot(t + 6 * m) == t + 6 * m
+        and prev_slot(t + 30 * m) == t + 26 * m,
+    )
 
     # The counted view's clauses, one fault an hour on the first shadow day.
     w = st_world()
@@ -2279,7 +2376,7 @@ def selftest():
         st_runs_of(w, x[k], "shadow_casual_v2")[0]["started_at"] = x[k] + start
         st_runs_of(w, x[k], "shadow_casual_v2")[0]["finished_at"] = x[k] + HOUR + m
         st_runs_of(w, x[k], "hourly")[0]["finished_at"] = x[k] + HOUR + 2 * m
-    sr = {k: st_runs_of(w, x[k], "shadow_casual_v2")[0] for k in range(3, 11)}
+    sr = {k: st_runs_of(w, x[k], "shadow_casual_v2")[0] for k in range(3, 10)}
     sr[3]["status"], sr[3]["detail"] = "failed", {"error": "RuntimeError: x", "logged": 3}
     sr[4]["detail"] = {"hour": iso(x[4]), "logged": 0, "reason": "already logged"}
     sr[5]["orchestrator"] = "local"
@@ -2287,7 +2384,6 @@ def selftest():
     sr[7]["code_version"] = BRANCH  # a branch dispatch
     sr[8]["task"] = "shadow_casual_v1"  # no shadow_casual_v2 row for the hour
     sr[9]["detail"] = {"unavailable": "TimeoutError('no answer within 180 s; stopped')"}
-    sr[10]["detail"] = {"hour": iso(x[10]), "logged": 5, "model_version": REGISTERED_VERSION}
     w["rows"] = [r for r in w["rows"] if r["snapshot_at"] != x[9]]  # unavailable: no rows
     # x[11]: an outage hour, published with no ideas, so the shadow has nothing to log.
     st_runs_of(w, x[11], "shadow_casual_v2")[0]["detail"] = {
@@ -2340,10 +2436,6 @@ def selftest():
     check(
         "the short SHA is diagnosed",
         any(s["code"] == MAIN[0][:7] for s in res["traps"]["short_code_versions"]),
-    )
-    check(
-        "a counted hour whose rows differ from its run's logged is flagged",
-        iso(x[10]) in res["traps"]["link_faults"],
     )
     check(
         "a logged_at a microsecond inside the hour counts",
@@ -2462,6 +2554,68 @@ def selftest():
                 res["a2"]["other_orchestrator_shadow_rows_without_one_hourly_row"]
                 == [f"local-x (local) {iso(d1 + 9 * HOUR)}"],
             )
+    # Counted rows that are not one run's batch refuse: a row count that is not the run's
+    # `logged`, a logged_at outside every qualifying run row, an hour logged twice.
+    t = copy.deepcopy(st_world())
+    st_runs_of(t, d1 + 10 * HOUR, "shadow_casual_v2")[0]["detail"] = {
+        "hour": iso(d1 + 10 * HOUR),
+        "logged": 5,
+        "model_version": REGISTERED_VERSION,
+    }
+    check(
+        "a counted hour whose rows differ from its run's logged refuses",
+        refuses(lambda: st_judge(t), "rows the run did not log"),
+    )
+    t = copy.deepcopy(st_world())
+    early = st_runs_of(t, d1 + 13 * HOUR, "shadow_casual_v2")[0]["started_at"]
+    early -= timedelta(seconds=1)
+    for r in t["rows"]:
+        if r["snapshot_at"] == d1 + 13 * HOUR:
+            r["logged_at"] = early
+    check(
+        "a counted hour logged outside its run's start and end refuses",
+        refuses(lambda: st_judge(t), "inside no qualifying run row"),
+    )
+    t = copy.deepcopy(st_world())
+    again = [r for r in t["rows"] if r["snapshot_at"] == d1 + 4 * HOUR]
+    t["rows"] += [{**r, "logged_at": r["logged_at"] + timedelta(seconds=1)} for r in again]
+    check(
+        "an hour logged twice, with two logged_at, refuses",
+        refuses(lambda: st_judge(t), "counted more than once"),
+    )
+    # A NaN logged p_model is a mismatch, not an agreement.
+    t = copy.deepcopy(st_world())
+    next(r for r in t["rows"] if r["snapshot_at"] == d1 + 3 * HOUR)["p_model"] = float("nan")
+    res = st_judge(t)
+    lo = res["b"]["pairs"]["logged_vs_offline"]
+    check(
+        "(b): a NaN logged p_model is missing and fails (b); (c) is not judged",
+        lo["missing"] == 1
+        and lo["mismatches"] == 1
+        and not res["b_pass"]
+        and res["verdict"] == "fail on (b); (c) not judged",
+    )
+    # An input that never became available (a price row with no manifest record) refuses (b):
+    # the week refuses when (a) passes, and fails on (a)1 with (b) not judged when it fails.
+    hole = d1 + 3 * HOUR - FIVE
+    t = copy.deepcopy(st_world())
+    t["buckets"] = [b for b in t["buckets"] if b["bucket_start"] != hole]
+    check(
+        "a price row with no manifest record refuses (b) when (a) passes",
+        refuses(lambda: st_judge(copy.deepcopy(t)), "never became available"),
+    )
+    for r in t["rows"]:
+        if r["snapshot_at"] in {d1 + (5 + k) * HOUR for k in range(3)}:
+            r["artefact_sha256"] = "0" * 64
+    res = st_judge(t)
+    check(
+        "with (a)1 failing, (b)'s refusal leaves the fail on (a)1 and (b) not judged",
+        res["verdict"].startswith("fail on (a)1")
+        and res["verdict"].endswith("; (b) not judged")
+        and res["clauses"]["(b)"] is None
+        and "(b) | not judgeable" in res["_md"],
+    )
+    check("an empty table refuses", refuses(lambda: st_empty(st_world()), "an empty table"))
     # A github-actions shadow row with no hourly row refuses: (a)2 could not see its run.
     g = copy.deepcopy(st_world())
     g["runs"] = [
@@ -2499,6 +2653,8 @@ def selftest():
         verdict_of(every) == (True, "pass")
         and verdict_of({**every, "(b)": False}) == (False, "fail on (b)")
         and verdict_of({**every, "(c)1": False, "(c)2": False}) == (False, "fail on (c)1, (c)2")
+        and verdict_of({**every, "(a)1": False, "(b)": None, "(c)1": None, "(c)2": None})
+        == (False, "fail on (a)1; (b) not judged; (c) not judged")
         and CONSEQUENCE[True].startswith("pass")
         and CONSEQUENCE[False].startswith("fail"),
     )
@@ -2635,6 +2791,21 @@ def st_naive(w):
         pq.write_table(t, f)
         pull = json.loads((cache / "pull.json").read_text())
         pull["tables"][shadow.TABLE]["sha256"] = gate.sha256(f)
+        (cache / "pull.json").write_text(json.dumps(pull))
+        return judge(cache, root / "main.txt", shadow.MODEL, root / "out", days=2)
+
+
+def st_empty(w):
+    """judge on the world with its pulled manifest emptied (pull.json agreeing)."""
+    import pyarrow.parquet as pq
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        cache = st_write(w, root)
+        f = cache / "silver__wiki_5m_buckets.parquet"
+        pq.write_table(pq.read_table(f).slice(0, 0), f)
+        pull = json.loads((cache / "pull.json").read_text())
+        pull["tables"][ingest.BUCKETS] |= {"sha256": gate.sha256(f), "rows": 0}
         (cache / "pull.json").write_text(json.dumps(pull))
         return judge(cache, root / "main.txt", shadow.MODEL, root / "out", days=2)
 
