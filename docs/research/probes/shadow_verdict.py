@@ -36,6 +36,11 @@ Readings of the registration (each is printed in the output too):
   (`ops.first_publish_times`); "in the 10 minutes before" it started is [start - 10 min,
   start]. Late is AT4's rule: first publish more than `ops.ON_TIME` after the hour's end.
 - The seven days before are seven days whatever --days is.
+- (a)1's published hours are every hour end with a successful publish row, as written, so an
+  outage hour published with no ideas (which the shadow cannot log) counts as not logged; the
+  share without such hours is printed beside it, not deciding.
+- "Fails" in the exclusion table: rows failing a clause (inside the exists: rows whose hour has
+  no shadow_casual_v2 run row passing it); "alone": rows that fail that clause and no other.
 - Every shadow-day hour with casual-v1 idea rows must hold paper-v1 record rows and be covered
   by a successful score_paper run (first_hour to last_hour, less its waiting list), or the
   week cannot be judged yet and the probe refuses.
@@ -531,8 +536,12 @@ def coverage(con, runs, hours, notes):
 # --- check (a) ---------------------------------------------------------------------------------
 
 
-def check_a1(con, runs, hours):
-    """(a)1: at least 95% of the published hours of the shadow days are logged."""
+def check_a1(con, runs, hours, no_ideas, notes):
+    """(a)1: at least 95% of the published hours of the shadow days are logged. A published hour
+    with no ideas (an outage hour: `publish` succeeds with nothing to show) has nothing to log,
+    as shadow.read_inputs stops on it; the registration counts it as published all the same, so
+    it counts against the share here, and the share without such hours is reported beside it,
+    not deciding."""
     hs = set(hours)
     published = {
         r["interval_end"] for r in runs if r["task"] == "publish" and r["status"] == "success"
@@ -547,12 +556,40 @@ def check_a1(con, runs, hours):
         "published_hours_not_logged": sorted(iso(h) for h in published - logged),
         "pass": share is not None and share >= LOGGED_SHARE,
     }
+    empty = {datetime.fromisoformat(h) for h in no_ideas} & published
+    rest = published - empty
+    out["published_hours_with_no_ideas"] = sorted(iso(h) for h in empty)
+    out["share_without_no_idea_hours_not_deciding"] = (
+        round(len(rest & logged) / len(rest), 4) if rest else None
+    )
+    why = {}
+    for r in runs:
+        if r["task"] == "shadow_casual_v2" and r["interval_end"] in published - logged:
+            d = {k: v for k, v in r["d"].items() if k != "duration_s"}
+            why.setdefault(iso(r["interval_end"]), []).append(
+                f"{r['run_id']} {r['orchestrator']} {(r['code_version'] or '')[:12]} {r['status']} "
+                + json.dumps(d)[:160]
+            )
+    out["why_not_logged"] = {
+        h: why.get(h, ["no shadow_casual_v2 row"]) for h in out["published_hours_not_logged"]
+    }
+    if empty:
+        warn(
+            notes,
+            f"{len(empty)} published shadow-day hours had no ideas, so nothing to log; they count "
+            f"as not logged (share without them, not deciding: "
+            f"{out['share_without_no_idea_hours_not_deciding']})",
+        )
     say(
         f"(a)1 logged hours: {out['logged_published_hours']} of {out['published_hours']} published "
         f"hours = {out['share']} (needs >= {LOGGED_SHARE}): {'PASS' if out['pass'] else 'FAIL'}"
     )
     if out["published_hours_not_logged"]:
-        say(f"  published, not logged: {', '.join(out['published_hours_not_logged'])}")
+        say("  published, not logged:")
+        for h, rs in out["why_not_logged"].items():
+            say(f"    {h}{' (no ideas)' if h in out['published_hours_with_no_ideas'] else ''}:")
+            for x in rs:
+                say(f"      {x}")
     return out
 
 
@@ -746,7 +783,7 @@ def judge(cache, commits, model_path, out_dir, days=DAYS):
     link = link_counted(con, runs, shas, notes)
     excl = exclusion(con, view, sha, lo, hi)
     cover = coverage(con, runs, hours, notes)
-    a1 = check_a1(con, runs, hours)
+    a1 = check_a1(con, runs, hours, cover["no_ideas"], notes)
     a2 = check_a2(runs, hours, before)
     passed = a1["pass"] and a2["pass"]
     result = {
@@ -1032,6 +1069,12 @@ def selftest():
     sr[9]["detail"] = {"unavailable": "TimeoutError('no answer within 180 s; stopped')"}
     sr[10]["detail"] = {"hour": iso(x[10]), "logged": 5, "model_version": REGISTERED_VERSION}
     w["rows"] = [r for r in w["rows"] if r["snapshot_at"] != x[9]]  # unavailable: no rows
+    # x[11]: an outage hour, published with no ideas, so the shadow has nothing to log.
+    st_runs_of(w, x[11], "shadow_casual_v2")[0]["detail"] = {
+        "unavailable": f"RuntimeError('no idea rows for {iso(x[11])}')"
+    }
+    for k in ("rows", "ideas", "record"):
+        w[k] = [r for r in w[k] if r["snapshot_at"] != x[11]]
     res = st_judge(copy.deepcopy(w))
     cl = {c["clause"]: c for c in res["exclusion"]["shadow_days"]["clauses"]}
     alone = {k: v["alone_hours"] for k, v in cl.items()}
@@ -1087,10 +1130,15 @@ def selftest():
     )
     check("first shadow day is 21 December", res["first_shadow_day"] == "2026-12-21T00:00:00Z")
     check(
-        "(a)1 counts 48 published hours, 9 not logged",
-        res["a1"]["published_hours"] == 48 and len(res["a1"]["published_hours_not_logged"]) == 9,
+        "(a)1 counts 48 published hours, 10 not logged, one of them with no ideas",
+        res["a1"]["published_hours"] == 48
+        and len(res["a1"]["published_hours_not_logged"]) == 10
+        and res["a1"]["published_hours_with_no_ideas"] == [iso(x[11])]
+        and res["a1"]["share_without_no_idea_hours_not_deciding"] == round(38 / 47, 4),
     )
-    check("(a)1 fails at 39 of 48", not res["a1"]["pass"])
+    check(
+        "(a)1 fails at 38 of 48", res["a1"]["share"] == round(38 / 48, 4) and not res["a1"]["pass"]
+    )
     check(
         "the x[2] run held the next slot", any(h["hour"] == iso(x[2]) for h in res["a2"]["holds"])
     )
