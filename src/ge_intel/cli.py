@@ -56,11 +56,14 @@ HISTORY_STEPS = (
 )
 
 
-def exit_hard(code: int) -> None:
+def exit_hard(code: int) -> int:
     """End the process now, without finalizers. deltalake 1.6.6's bridge into pyarrow datasets
     can block interpreter shutdown after a read is done (5 of 6 processes hung on a laptop; 3 of
     207 aborted with SIGABRT on a runner). Under Airflow (GE_EXIT_HARD=1, orchestration/ci) a
-    process whose record is committed and output flushed ends here instead."""
+    process whose record is committed and output flushed ends here instead; without the
+    variable it returns `code`, so callers write `return exit_hard(code)`."""
+    if os.environ.get("GE_EXIT_HARD") != "1":
+        return code
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(code)
@@ -186,19 +189,9 @@ PICKS_MAX_AGE = timedelta(hours=2)  # the page's own staleness limit (AT3)
 def run_paper(step: str, cache: Path) -> int:
     """Local and read only: nothing here writes to the lake or publishes."""
     if step == "pull":
-        root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
-        options = None
-        if root.startswith("s3://"):
-            from ge_intel.lake import r2_storage_options
-
-            options = r2_storage_options(
-                os.environ["CLOUDFLARE_ACCOUNT_ID"],
-                os.environ["R2_ACCESS_KEY_ID"],
-                os.environ["R2_SECRET_ACCESS_KEY"],
-            )
-        tasks.log("paper", step=step, rows=paper.pull(cache, root, options))
-        exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
-        return 0
+        lake = Lake.from_env(RunBudget())  # for its root and storage options; nothing is written
+        tasks.log("paper", step=step, rows=paper.pull(cache, lake.root, lake.storage_options))
+        return exit_hard(0)
     needed = [f"{name.replace('/', '__')}.parquet" for name in paper.PULL]
     if step == "picks":
         needed.append("paper_scored.parquet")
@@ -248,20 +241,10 @@ def run_sheet_backtest(step: str, paths: list[Path]) -> int:
         return 4
     folder = paths[1]
     if step == "backtest-pull":  # the lake `paper pull` reads, the same way
-        root = os.environ.get("GE_LAKE_ROOT", "s3://ge-intel-lake").rstrip("/")
-        options = None
-        if root.startswith("s3://"):
-            from ge_intel.lake import r2_storage_options
-
-            options = r2_storage_options(
-                os.environ["CLOUDFLARE_ACCOUNT_ID"],
-                os.environ["R2_ACCESS_KEY_ID"],
-                os.environ["R2_SECRET_ACCESS_KEY"],
-            )
-        report = sheet_backtest.pull(plans, folder, root, options)
+        lake = Lake.from_env(RunBudget())
+        report = sheet_backtest.pull(plans, folder, lake.root, lake.storage_options)
         tasks.log("paper", step=step, report=report)
-        exit_hard(0) if os.environ.get("GE_EXIT_HARD") == "1" else None
-        return 0
+        return exit_hard(0)
     missing = [n for n in sheet_backtest.FILES[:2] if not (folder / n).exists()]
     if missing:
         tasks.log("paper", step=step, ready=False, missing=missing, hint="run backtest-pull")
@@ -340,10 +323,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ctx = context()
     if args.cmd == "guard":
-        code = guard(ctx)
-        if os.environ.get("GE_EXIT_HARD") == "1":  # it read the run records through deltalake
-            exit_hard(code)
-        return code
+        return exit_hard(guard(ctx))  # it read the run records through deltalake
     if args.cmd == "gaps":
         end = args.end or tasks.newest_closed_hour(datetime.now(UTC))
         start = args.start or tasks.interval_for(ctx, tasks.REGISTRY["ingest_5m"], end)[0]
@@ -378,8 +358,8 @@ def main(argv: list[str] | None = None) -> int:
             code = 1
         finally:
             ops.flush(ctx.lake, rows)
-        if registry is history_tasks.REGISTRY and os.environ.get("GE_EXIT_HARD") == "1":
-            exit_hard(code)  # the run record is committed
+        if registry is history_tasks.REGISTRY:
+            return exit_hard(code)  # the run record is committed
         return code
     # hourly
     if args.skip_guard:
