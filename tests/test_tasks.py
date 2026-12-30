@@ -66,6 +66,19 @@ def test_a_run_out_of_time_defers_its_remaining_tasks(lake_root, capsys):
     assert tasks.RUN_BUDGET == timedelta(minutes=7)  # leaves 4 of the step's 12 minutes
 
 
+def test_a_run_whose_tasks_all_skip_as_complete_writes_nothing(lake_root):
+    """ADR-0016 decision 2: a task that skips as complete queues no row, so a run that starts
+    no task makes no run-log commit and writes no `hourly` row."""
+    ctx = make_context(lake_root)
+    assert tasks.hourly(ctx, FIXTURE_END, only={"ingest_latest"}) == 0
+    rows = ctx.lake.read(ops.TASK_RUNS).to_pylist()
+    assert sorted(r["task"] for r in rows) == ["hourly", "ingest_latest"]
+    version = ctx.lake.table(ops.TASK_RUNS).version()
+    ctx = make_context(lake_root)  # the next run, a new process
+    assert tasks.hourly(ctx, FIXTURE_END, only={"ingest_latest"}) == 0
+    assert ctx.lake.table(ops.TASK_RUNS).version() == version
+
+
 def test_the_guard_knows_when_the_previous_run_worked_on_maintenance(lake_root):
     ctx = make_context(lake_root)
     t0 = datetime(2026, 10, 26, 0, 26, tzinfo=UTC)

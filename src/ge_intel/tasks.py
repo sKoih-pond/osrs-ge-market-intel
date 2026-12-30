@@ -32,7 +32,10 @@ LIVE_GAP_WINDOW = timedelta(days=7)
 # about 4 minutes for the last step and the run's record. A run the step timeout kills records
 # nothing, so the next run's guard cannot count its operations: the first full weekly
 # maintenance (26 October 2026) needed about 12 minutes and was killed that way. Work left over
-# continues in the next run; `compact_daily` keeps the slowest step to about a minute.
+# continues in a later run while its interval is open: until the day or week turns for a daily
+# or weekly task, but only in a later run of the same hour for an hourly one. An hourly task
+# that every run of its hour puts off misses that hour unless it catches up by itself, as
+# `score_paper` does. `compact_daily` keeps the slowest step to about a minute.
 RUN_BUDGET = timedelta(minutes=7)
 # The :06 run can find the hour's last 5-minute bucket not published yet (six times since go-live,
 # three on 24 November 2026), and the :26 run then publishes well inside the 45-minute deadline.
@@ -219,7 +222,7 @@ def hourly(
     newest: datetime | None = None,
 ) -> int:
     """Run every task in registry order for the hour ending at `end_hour`, starting none after
-    `budget` (tasks left over are deferred to the next run). Exit code.
+    `budget` (tasks left over are logged as `tasks_deferred`; see `RUN_BUDGET`). Exit code.
 
     `newest` is the run's newest closed hour, fixed once (the CLI passes the one it chose
     `end_hour` from): a forced task is checked as old against it, not against a clock that can
@@ -261,8 +264,7 @@ def hourly(
     finally:
         if deferred:
             log("tasks_deferred", tasks=deferred, reason="run time budget")
-        worked = [r for r in rows if r["status"] != "complete"]
-        if worked:
+        if rows:
             rows.append(
                 {
                     "run_id": ctx.run_id,

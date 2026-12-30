@@ -1,5 +1,6 @@
-// ge-clock: the pipeline's hourly clock (ADR-0017). GitHub never fired this repository's
-// `schedule` events, so Cloudflare Cron Triggers call GitHub's workflow_dispatch API instead.
+// ge-clock: the pipeline's hourly clock (ADR-0017). GitHub did not fire this repository's
+// `schedule` events at first, and since then fires only a few a day at irregular, late times,
+// so Cloudflare Cron Triggers call GitHub's workflow_dispatch API instead.
 // No fetch handler, no route and no workers.dev URL: nothing can reach this Worker over HTTP.
 
 export const REPO = "sKoih-pond/osrs-ge-market-intel";

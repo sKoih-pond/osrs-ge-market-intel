@@ -1,8 +1,11 @@
 name: hourly
 
-# The Phase B clock (ADR-0001): every task for the newest closed hour, with catch-up from
-# storage. A second slot each hour gives a dropped schedule a second chance; when the first
-# run succeeded, the second finds every task complete and writes nothing.
+# The Phase B run (ADR-0001): every task for the newest closed hour, with catch-up from
+# storage. ge-clock dispatches it at :06 and :26 (ADR-0017); this schedule is a second clock.
+# A later run in the same hour does what an earlier one left undone, whether that run was
+# dropped, failed, waited for the hour's last bucket or ran out of time. Once the hour is
+# done, a later run skips every task but `ingest_5m`, which has no completeness skip, and
+# usually writes only its run-log rows.
 on:
   schedule:
     # Changed from :07 and :27 on 20 Oct 2026: GitHub never fired the first schedule, and
