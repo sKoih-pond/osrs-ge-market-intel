@@ -7,7 +7,7 @@ a valid v1 contract, tables on the S1 protocol baseline.
 
 import copy
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import FIXTURE_END, make_context
@@ -190,6 +190,18 @@ def test_a_failing_anomaly_feed_never_stops_the_hour(run, monkeypatch, tmp_path)
     publish.validate("snapshot", json.loads((data / "snapshot.json").read_text()))
     doc = json.loads((data / "anomalies.json").read_text())
     assert doc["available"] is False and doc["unavailable_reason"] == "failed"
+
+
+def test_publish_hands_the_run_budget_to_the_deploy(run, monkeypatch, tmp_path):
+    # The deploy's retries stop at the run's budget, so the 12-minute step keeps its worst case.
+    deadlines = []
+    monkeypatch.setattr(publish, "deploy", lambda dist, deadline: deadlines.append(deadline))
+    monkeypatch.setenv("GE_DEPLOY", "1")
+    monkeypatch.setenv("GE_DIST_DIR", str(tmp_path / "dist"))
+    ctx = make_context(run["root"])
+    ctx.deadline = datetime.now(UTC) + tasks.RUN_BUDGET
+    out = publish.publish(ctx, FIXTURE_END - timedelta(hours=1), FIXTURE_END)
+    assert out["status"] == "success" and deadlines == [ctx.deadline]
 
 
 def test_every_page_carries_the_attribution():

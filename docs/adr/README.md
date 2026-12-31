@@ -26,7 +26,7 @@ Status values: **Accepted**, **Accepted, pending spike** (holds unless the named
 | [0018](0018-history-tables-and-bounded-gap-fill.md) | History has its own tables and writer; the live gap-fill looks back 7 days at most | Accepted 21 October 2026 (PR #10); amended by 0020 (runs on a GitHub runner) |
 | [0019](0019-live-table-retention.md) | Live tables keep ideas for ever and the rest for 30 days; closed months in zstd; fewer checkpoints | Accepted 24 October 2026 (all four rules on); C2's destination set by 0020; amended 26 October (run time budget), 3 November (daily compaction) and 12 November 2026 (forced rebuilds of old hours refused, accepted 4 December) |
 | [0020](0020-history-job-on-a-github-runner.md) | The history job runs on a GitHub runner started on request; its raw responses live in R2 | Accepted 21 October 2026 (PR #10); first-download hash recording removed (2026-12-29) |
-| [0021](0021-hourly-deploy-without-route-permission.md) | The hourly job deploys a Worker version and never touches routes | Accepted 2 December 2026 (PR #28) |
+| [0021](0021-hourly-deploy-without-route-permission.md) | The hourly job deploys a Worker version and never touches routes | Accepted 2 December 2026 (PR #28); a failed deploy is tried again in the run (2026-12-31) |
 | [0022](0022-paper-record-and-execution-grade.md) | The paper record is scored every hour; the Execution grade is published, not ranked on | Accepted 5 December 2026 |
 
 Source of the decisions: `docs/decisions/2026-10-20_kickoff_decisions.md`. Evidence: `docs/research/2026-10-20_discovery_report.md`.
