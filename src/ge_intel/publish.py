@@ -16,7 +16,8 @@ import shutil
 import subprocess
 import tempfile
 import time
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
@@ -336,10 +337,61 @@ def uploaded_version(output: Path) -> str:
     return ids[0]
 
 
-def deploy(dist: Path) -> None:
+# A deploy that fails after a good upload is tried twice more with the same version id, 10 s
+# and then 30 s after the try before it failed. The retries end within DEPLOY_RETRY_LIMIT of the
+# first failure and never after the run's deadline (tasks.RUN_BUDGET), when a run starts no new
+# task, so the worst case of the `ge-intel hourly` step (12-minute timeout) is unchanged. The
+# first try keeps its 60 s, as before; the most the retries add is 10 + 60 + 30 + 20 = 120 s.
+# The latest failure on record, at 22:12:32 on 29 December 2026 in the 22:06 run, would have
+# stopped retrying by 22:14:32, about 4.5 minutes before that step's timeout. A retry starts
+# only if DEPLOY_MIN_SECONDS would be left after its wait (a deploy takes about 2 s). Repeating
+# a deploy is harmless: Wrangler sends the request `wrangler rollback` sends, and a deploy that
+# landed before its error is only listed twice.
+DEPLOY_TIMEOUT = 60
+DEPLOY_WAITS = (10, 30)
+DEPLOY_RETRY_LIMIT = timedelta(seconds=120)
+DEPLOY_MIN_SECONDS = 15
+
+
+def deploy_attempt(
+    argv: list[str],
+    env: dict[str, str],
+    version_id: str,
+    attempt: int,
+    timeout: float,
+    clock: Callable[[], datetime],
+) -> subprocess.SubprocessError | None:
+    """One `wrangler versions deploy`, logged as one JSON line. Returns its error, or None."""
+    started = clock()
+    try:
+        subprocess.run(argv, cwd=SITE, env=env, check=True, timeout=timeout)
+        error = None
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        error = exc
+    event = {
+        "event": "deploy_attempt",
+        "attempt": attempt,
+        "version_id": version_id,
+        "seconds": round((clock() - started).total_seconds(), 1),
+        "ok": error is None,
+    }
+    if error is not None:
+        event["error"] = repr(error)
+    print(json.dumps(event), flush=True)
+    return error
+
+
+def deploy(
+    dist: Path,
+    deadline: datetime | None = None,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
     """Upload the assets as a new Worker version, then send it all traffic (ADR-0021). Neither
     command touches routes, so the token needs no zone permission; the routes in wrangler.jsonc
-    apply only through a manual `wrangler deploy`."""
+    apply only through a manual `wrangler deploy`. A failed deploy is tried again, never past
+    `deadline`, and raises its first error if no try works; `clock` and `sleep` are for tests."""
     env = {**os.environ, "WRANGLER_SEND_METRICS": "false"}
     for name in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"):
         if not env.get(name):
@@ -357,13 +409,21 @@ def deploy(dist: Path) -> None:
         )
         version_id = uploaded_version(output)
     # The id, not "latest": a bare `versions deploy --yes` selects nothing and fails.
-    subprocess.run(
-        [*wrangler, "deploy", f"{version_id}@100", "--yes", *config],
-        cwd=SITE,
-        env=env,
-        check=True,
-        timeout=60,
-    )
+    argv = [*wrangler, "deploy", f"{version_id}@100", "--yes", *config]
+    first = deploy_attempt(argv, env, version_id, 1, DEPLOY_TIMEOUT, clock)
+    if first is None:
+        return
+    until = clock() + DEPLOY_RETRY_LIMIT
+    if deadline is not None:
+        until = min(until, deadline)
+    for attempt, wait in enumerate(DEPLOY_WAITS, start=2):
+        if (until - clock()).total_seconds() - wait < DEPLOY_MIN_SECONDS:
+            break
+        sleep(wait)
+        timeout = min(DEPLOY_TIMEOUT, (until - clock()).total_seconds())
+        if deploy_attempt(argv, env, version_id, attempt, timeout, clock) is None:
+            return
+    raise first
 
 
 def publish(ctx: Context, start: datetime, end: datetime) -> dict:
@@ -399,7 +459,7 @@ def publish(ctx: Context, start: datetime, end: datetime) -> dict:
     )
     deployed = os.environ.get("GE_DEPLOY") == "1"
     if deployed:
-        deploy(dist)
+        deploy(dist, ctx.deadline)  # retries stop at the run's budget
     return {
         "status": "success" if deployed else "built",
         "deployed": deployed,
