@@ -97,7 +97,7 @@ function execution(idea, meta) {
       ` No scored ideas for this item in the ${meta.window_days} days to ${utc(meta.graded_at)}.`);
   }
   const g = idea.execution_grade;
-  const kept = rec.share_kept_percent === null ? "nothing was promised" : `${rec.share_kept_percent}% of the promised net GP kept`;
+  const kept = rec.share_kept_percent === null ? "nothing was promised" : `${pct(rec.share_kept_percent)} of the promised net GP kept`;
   const record =
     `${plural(rec.ideas_scored, "idea")} scored in the ${meta.window_days} days to ${utc(meta.graded_at)}: ` +
     `${gp.format(rec.ideas_filled)} bought something, ${gp.format(rec.wins)} won, ${gp.format(rec.losses)} lost; ${kept}.`;
@@ -230,7 +230,7 @@ async function statusPage() {
 }
 
 // AT7: the paper record, from paper.json and one file per day (docs/methodology/paper_record.md).
-// A percent field of the record, to one decimal place as paper.json rounds it, or the given words when null.
+// A percent field of the record, to the one decimal place paper.json and snapshot.json carry, or the given words when null.
 function pct(x, none) {
   return x === null ? none : `${x.toFixed(1)}%`;
 }
